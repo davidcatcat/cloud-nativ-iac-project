@@ -1,0 +1,94 @@
+# AWS Secrets Manager shared tasks
+---
+- name: "Verify required variables"
+  assert:
+    that:
+      - secret_name is defined and secret_name | length > 0
+      - collected_secrets is defined
+      - collected_secrets | type_debug == 'dict'
+    fail_msg: "secret_name or collected_secrets not properly configured"
+
+- name: "Check AWS authentication parameters"
+  fail:
+    msg: "AWS authentication parameters not set: aws_access_key_id and aws_secret_access_key must be provided"
+  when: aws_access_key_id == "" or aws_secret_access_key == ""
+
+- name: "Ensure boto3 is installed"
+  pip:
+    name: boto3
+    state: present
+    extra_args: "--user"
+  delegate_to: localhost
+  run_once: true
+  become: no
+
+- name: "Check existing Secret"
+  community.aws.secretsmanager_secret:
+    name: "{{ secret_name }}"
+    region: "{{ aws_region }}"
+    aws_access_key: "{{ aws_access_key_id }}"
+    aws_secret_key: "{{ aws_secret_access_key }}"
+    state: present
+    overwrite: false
+  register: existing_secret
+  ignore_errors: true
+  delegate_to: localhost
+  run_once: true
+  become: no
+  no_log: true
+
+- name: "Display existing Secret status"
+  debug:
+    msg: "Secret '{{ secret_name }}' {{ 'exists' if existing_secret is succeeded else 'does not exist' }}"
+
+- name: "Prepare Secret content"
+  set_fact:
+    secret_content: "{{ collected_secrets | to_nice_json }}"
+  no_log: true
+
+- name: "Upload Secrets to AWS Secrets Manager"
+  community.aws.secretsmanager_secret:
+    name: "{{ secret_name }}"
+    description: "{{ secret_description | default('Automation managed secret for ' ~ (target_env | default('unknown')) ~ ' environment') }}"
+    secret: "{{ secret_content }}"
+    region: "{{ aws_region }}"
+    aws_access_key: "{{ aws_access_key_id }}"
+    aws_secret_key: "{{ aws_secret_access_key }}"
+    state: present
+    overwrite: true
+  register: secret_upload_result
+  delegate_to: localhost
+  run_once: true
+  become: no
+  no_log: true
+
+- name: "Verify Secret upload result"
+  debug:
+    msg: "Secret upload completed, name: {{ secret_name }}"
+
+- name: "Set AWS Secrets upload completion status"
+  set_fact:
+    aws_secrets_uploaded: true
+  when: secret_upload_result is succeeded
+
+- name: "Display AWS Secrets Manager results"
+  debug:
+    msg:
+      - "=== AWS Secrets Manager upload results ==="
+      - "Secret name: {{ secret_name }}"
+      - "AWS region: {{ aws_region }}"
+      - "Upload status: {{ 'Success' if secret_upload_result is succeeded else 'Failed' }}"
+      - "Upload time: {{ ansible_date_time.iso8601 }}"
+      - "================================="
+
+- name: "Output Secret content summary"
+  debug:
+    msg:
+      - "Uploaded Secret contains the following keys:"
+      - "{{ collected_secrets.keys() | list | join(', ') }}"
+  when: collected_secrets | length > 0
+
+- name: "Handle upload failure case"
+  fail:
+    msg: "AWS Secrets Manager upload failed: {{ secret_upload_result.msg | default('Unknown error') }}"
+  when: secret_upload_result is failed

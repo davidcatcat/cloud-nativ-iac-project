@@ -1,0 +1,67 @@
+---
+- name: Determine if NetworkManager profile should be managed
+  ansible.builtin.set_fact:
+    network_manager_should_configure: >-
+      {{
+        (network_manager_enabled | bool) and
+        (not network_manager_skip_when_docker or (ansible_facts.virtualization_type | default('')) != 'docker')
+      }}
+
+- name: Skip NetworkManager setup when disabled or running in Docker
+  ansible.builtin.debug:
+    msg: "Skipping NetworkManager DNS profile setup on this host."
+  when: not network_manager_should_configure
+
+- name: Ensure NetworkManager connection directory exists
+  ansible.builtin.file:
+    path: "{{ network_manager_connection_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  when: network_manager_should_configure
+
+- name: Install NetworkManager connection profile
+  ansible.builtin.template:
+    src: consul.nmconnection.j2
+    dest: "{{ network_manager_connection_dir }}/{{ network_manager_profile_filename }}"
+    owner: root
+    group: root
+    mode: '0600'
+  register: network_manager_profile
+  when: network_manager_should_configure
+
+- name: Reload NetworkManager connections
+  ansible.builtin.command: nmcli connection reload
+  when:
+    - network_manager_should_configure
+    - network_manager_profile is defined
+    - network_manager_profile is changed
+
+- name: Activate NetworkManager connection profile
+  ansible.builtin.command: "nmcli connection up {{ network_manager_profile_id }}"
+  when:
+    - network_manager_should_configure
+    - network_manager_profile is defined
+    - network_manager_profile is changed
+
+- name: Deploy NetworkManager activation service
+  ansible.builtin.template:
+    src: consul-nm-apply.service.j2
+    dest: "/etc/systemd/system/{{ network_manager_service_name }}"
+    owner: root
+    group: root
+    mode: '0644'
+  when: network_manager_should_configure
+
+- name: Reload systemd units after NetworkManager service deployment
+  ansible.builtin.systemd:
+    daemon_reload: yes
+  when: network_manager_should_configure
+
+- name: Enable NetworkManager activation service
+  ansible.builtin.systemd:
+    name: "{{ network_manager_service_name }}"
+    enabled: true
+    state: started
+  when: network_manager_should_configure

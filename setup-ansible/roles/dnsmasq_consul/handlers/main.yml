@@ -1,0 +1,5 @@
+---
+- name: Restart dnsmasq service
+  ansible.builtin.systemd:
+    name: "{{ dnsmasq_consul_service_name }}"
+    state: restarted

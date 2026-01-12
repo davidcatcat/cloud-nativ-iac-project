@@ -1,0 +1,9 @@
+# roles/envoy/handlers/main.yml
+# Envoy handlers - only for installation phase, do not start services
+
+- name: Validate envoy binary installation
+  ansible.builtin.command: "{{ envoy_binary_path }} --version"
+  register: envoy_version_validation
+  changed_when: false
+  failed_when: envoy_version_validation.rc != 0
+  listen: "Validate envoy installation"

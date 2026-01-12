@@ -1,0 +1,371 @@
+# Init Server main task flow
+---
+- name: "Debug variable status"
+  debug:
+    msg:
+      - "target_env (inventory): {{ target_env | default('undefined') }}"
+      - "target_env (unified usage): {{ target_env | default('undefined') }}"
+
+- name: "Display execution environment information"
+  debug:
+    msg: 
+      - "Environment: {{ target_env }}"
+      - "Secret name: {{ cloud_native_secret_name }}"
+
+- name: "Validate node type context for init_server role"
+  ansible.builtin.assert:
+    that:
+      - (consul_node_type | default('')) == "server"
+      - (nomad_node_type | default('')) == "server"
+    fail_msg: "init_server role requires consul_node_type=server and nomad_node_type=server. Please configure these values in the corresponding playbook."
+    quiet: yes
+
+- name: "Initialize status flags"
+  set_fact:
+    acl_bootstrap_completed: "{{ (acl_bootstrap_completed | default(false)) | bool }}"
+    nomad_namespaces_created: "{{ (nomad_namespaces_created | default(false)) | bool }}"
+    consul_configs_applied: "{{ (consul_configs_applied | default(false)) | bool }}"
+    aws_secrets_uploaded: "{{ (aws_secrets_uploaded | default(false)) | bool }}"
+
+- name: "Define init_server step list"
+  set_fact:
+    init_server_required_steps:
+      - bootstrap_acl
+      - duplicate_tokens
+      - nomad_namespaces
+      - consul_configs
+      - collect_credentials
+      - upload_secrets
+
+- name: "Check if init_server progress file exists"
+  stat:
+    path: "{{ init_server_progress_file }}"
+  register: init_server_progress_stat
+
+- name: "Read init_server progress file"
+  slurp:
+    src: "{{ init_server_progress_file }}"
+  register: init_server_progress_slurp
+  when: init_server_progress_stat.stat.exists
+  no_log: true
+
+- name: "Initialize init_server progress data (default)"
+  set_fact:
+    init_server_progress:
+      completed_steps: []
+      stored_vars: {}
+
+- name: "Initialize init_server progress data (read file)"
+  set_fact:
+    init_server_progress: "{{ init_server_progress_slurp.content | b64decode | from_json }}"
+  when:
+    - init_server_progress_stat.stat.exists
+    - init_server_progress_slurp is defined
+    - init_server_progress_slurp.content is defined
+    - init_server_progress_slurp.content | length > 0
+
+- name: "Set init_server progress variables"
+  set_fact:
+    init_server_completed_steps: "{{ init_server_progress.completed_steps | default([]) }}"
+    init_server_stored_vars: "{{ init_server_progress.stored_vars | default({}) }}"
+
+- name: "Create init_server initial progress file"
+  copy:
+    dest: "{{ init_server_progress_file }}"
+    content: "{{ {'completed_steps': init_server_completed_steps, 'stored_vars': init_server_stored_vars} | to_nice_json }}"
+    mode: '0600'
+  when: not init_server_progress_stat.stat.exists
+  no_log: true
+
+- name: "Apply saved Tokens and status"
+  set_fact:
+    consul_bootstrap_token: "{{ init_server_stored_vars.consul_bootstrap_token | default(consul_bootstrap_token | default('')) }}"
+    nomad_bootstrap_token: "{{ init_server_stored_vars.nomad_bootstrap_token | default(nomad_bootstrap_token | default('')) }}"
+    consul_client_agent_token: "{{ init_server_stored_vars.consul_client_agent_token | default(consul_client_agent_token | default('')) }}"
+    consul_client_default_token: "{{ init_server_stored_vars.consul_client_default_token | default(consul_client_default_token | default('')) }}"
+    consul_server_agent_token: "{{ init_server_stored_vars.consul_server_agent_token | default(consul_server_agent_token | default('')) }}"
+    consul_server_default_token: "{{ init_server_stored_vars.consul_server_default_token | default(consul_server_default_token | default('')) }}"
+    consul_nomad_token: "{{ init_server_stored_vars.consul_nomad_token | default(consul_nomad_token | default('')) }}"
+    collected_secrets: "{{ init_server_stored_vars.collected_secrets | default(collected_secrets | default({})) }}"
+    acl_bootstrap_completed: "{{ (init_server_stored_vars.acl_bootstrap_completed | default(acl_bootstrap_completed | default(false))) | bool }}"
+    nomad_namespaces_created: "{{ (init_server_stored_vars.nomad_namespaces_created | default(nomad_namespaces_created | default(false))) | bool }}"
+    consul_configs_applied: "{{ (init_server_stored_vars.consul_configs_applied | default(consul_configs_applied | default(false))) | bool }}"
+    aws_secrets_uploaded: "{{ (init_server_stored_vars.aws_secrets_uploaded | default(aws_secrets_uploaded | default(false))) | bool }}"
+  when: init_server_stored_vars | length > 0
+  no_log: true
+
+- name: "Set ACL Bootstrap primary node (global)"
+  set_fact:
+    consul_primary_host: "{{ (ansible_play_hosts | default([]) | first) | default((groups['CONSUL_SERVER'] | default([])) | first, true) | default(inventory_hostname, true) }}"
+    nomad_primary_host: "{{ (ansible_play_hosts | default([]) | first) | default((groups['NOMAD_SERVER'] | default([])) | first, true) | default(inventory_hostname, true) }}"
+
+- name: Include init server prerequisite validations
+  ansible.builtin.include_tasks: validations.yml
+
+- name: "Check required binary files"
+  stat:
+    path: "{{ item }}"
+  register: binary_check
+  loop:
+    - "{{ consul_binary_path }}"
+    - "{{ nomad_binary_path }}"
+  failed_when: not binary_check.stat.exists
+
+- name: "Check ACL Bootstrap status"
+  include_tasks: check_acl.yml
+
+- block:
+    - block:
+        - name: "Execute ACL Bootstrap"
+          include_tasks: bootstrap_acl.yml
+          when: not acl_bootstrap_completed
+
+        - name: "Update init_server stored variables (bootstrap_acl)"
+          set_fact:
+            init_server_stored_vars: "{{ init_server_stored_vars | combine({
+              'consul_bootstrap_token': (consul_bootstrap_token | default('')) if (consul_bootstrap_token | default('') | length > 0) else init_server_stored_vars.consul_bootstrap_token | default(''),
+              'nomad_bootstrap_token': (nomad_bootstrap_token | default('')) if (nomad_bootstrap_token | default('') | length > 0) else init_server_stored_vars.nomad_bootstrap_token | default(''),
+              'acl_bootstrap_completed': (acl_bootstrap_completed | default(false)) | bool
+            }, recursive=True) }}"
+          no_log: true
+
+        - name: "Record bootstrap_acl completion"
+          set_fact:
+            init_server_completed_steps: "{{ (init_server_completed_steps + ['bootstrap_acl']) | unique }}"
+      rescue:
+        - name: "Update init_server stored variables (bootstrap_acl failed)"
+          set_fact:
+            init_server_stored_vars: "{{ init_server_stored_vars | combine({
+              'consul_bootstrap_token': (consul_bootstrap_token | default('')) if (consul_bootstrap_token | default('') | length > 0) else init_server_stored_vars.consul_bootstrap_token | default(''),
+              'nomad_bootstrap_token': (nomad_bootstrap_token | default('')) if (nomad_bootstrap_token | default('') | length > 0) else init_server_stored_vars.nomad_bootstrap_token | default(''),
+              'acl_bootstrap_completed': (acl_bootstrap_completed | default(false)) | bool
+            }, recursive=True) }}"
+          no_log: true
+
+        - name: "bootstrap_acl task failed"
+          fail:
+            msg: "init_server bootstrap_acl failed: {{ ansible_failed_result.msg | default(ansible_failed_result) }}"
+      always:
+        - name: "Sync init_server progress file (bootstrap_acl)"
+          copy:
+            dest: "{{ init_server_progress_file }}"
+            content: "{{ {'completed_steps': init_server_completed_steps, 'stored_vars': init_server_stored_vars} | to_nice_json }}"
+            mode: '0600'
+          no_log: true
+  when: "'bootstrap_acl' not in init_server_completed_steps"
+
+- block:
+    - block:
+        - name: "Duplicate Consul/Nomad management tokens"
+          include_tasks: duplicate_tokens.yml
+          when:
+            - consul_bootstrap_token | default('') | length > 0 or nomad_bootstrap_token | default('') | length > 0
+
+        - name: "Update init_server stored variables (duplicate_tokens)"
+          set_fact:
+            init_server_stored_vars: "{{ init_server_stored_vars | combine({
+              'consul_bootstrap_token': (consul_bootstrap_token | default('')) if (consul_bootstrap_token | default('') | length > 0) else init_server_stored_vars.consul_bootstrap_token | default(''),
+              'nomad_bootstrap_token': (nomad_bootstrap_token | default('')) if (nomad_bootstrap_token | default('') | length > 0) else init_server_stored_vars.nomad_bootstrap_token | default(''),
+              'acl_bootstrap_completed': (acl_bootstrap_completed | default(false)) | bool
+            }, recursive=True) }}"
+          no_log: true
+
+        - name: "Record duplicate_tokens completion"
+          set_fact:
+            init_server_completed_steps: "{{ (init_server_completed_steps + ['duplicate_tokens']) | unique }}"
+      rescue:
+        - name: "Update init_server stored variables (duplicate_tokens failed)"
+          set_fact:
+            init_server_stored_vars: "{{ init_server_stored_vars | combine({
+              'consul_bootstrap_token': (consul_bootstrap_token | default('')) if (consul_bootstrap_token | default('') | length > 0) else init_server_stored_vars.consul_bootstrap_token | default(''),
+              'nomad_bootstrap_token': (nomad_bootstrap_token | default('')) if (nomad_bootstrap_token | default('') | length > 0) else init_server_stored_vars.nomad_bootstrap_token | default(''),
+              'acl_bootstrap_completed': (acl_bootstrap_completed | default(false)) | bool
+            }, recursive=True) }}"
+          no_log: true
+
+        - name: "duplicate_tokens task failed"
+          fail:
+            msg: "init_server duplicate_tokens failed: {{ ansible_failed_result.msg | default(ansible_failed_result) }}"
+      always:
+        - name: "Sync init_server progress file (duplicate_tokens)"
+          copy:
+            dest: "{{ init_server_progress_file }}"
+            content: "{{ {'completed_steps': init_server_completed_steps, 'stored_vars': init_server_stored_vars} | to_nice_json }}"
+            mode: '0600'
+          no_log: true
+  when: "'duplicate_tokens' not in init_server_completed_steps"
+
+- block:
+    - block:
+        - name: "Create Nomad Namespaces"
+          include_tasks: nomad_namespaces.yml
+          when: inventory_hostname == nomad_primary_host
+
+        - name: "Update init_server stored variables (nomad_namespaces)"
+          set_fact:
+            init_server_stored_vars: "{{ init_server_stored_vars | combine({
+              'nomad_namespaces_created': (nomad_namespaces_created | default(false)) | bool
+            }, recursive=True) }}"
+
+        - name: "Record nomad_namespaces completion"
+          set_fact:
+            init_server_completed_steps: "{{ (init_server_completed_steps + ['nomad_namespaces']) | unique }}"
+      rescue:
+        - name: "Update init_server stored variables (nomad_namespaces failed)"
+          set_fact:
+            init_server_stored_vars: "{{ init_server_stored_vars | combine({
+              'nomad_namespaces_created': (nomad_namespaces_created | default(false)) | bool
+            }, recursive=True) }}"
+
+        - name: "nomad_namespaces task failed"
+          fail:
+            msg: "init_server nomad_namespaces failed: {{ ansible_failed_result.msg | default(ansible_failed_result) }}"
+      always:
+        - name: "Sync init_server progress file (nomad_namespaces)"
+          copy:
+            dest: "{{ init_server_progress_file }}"
+            content: "{{ {'completed_steps': init_server_completed_steps, 'stored_vars': init_server_stored_vars} | to_nice_json }}"
+            mode: '0600'
+          no_log: true
+  when: "'nomad_namespaces' not in init_server_completed_steps"
+
+- block:
+    - block:
+        - name: "Deploy Consul configuration"
+          include_tasks: consul_configs.yml
+          when: inventory_hostname == consul_primary_host
+
+        - name: "Update init_server stored variables (consul_configs)"
+          set_fact:
+            init_server_stored_vars: "{{ init_server_stored_vars | combine({
+              'consul_configs_applied': (consul_configs_applied | default(false)) | bool
+            }, recursive=True) }}"
+
+        - name: "Record consul_configs completion"
+          set_fact:
+            init_server_completed_steps: "{{ (init_server_completed_steps + ['consul_configs']) | unique }}"
+      rescue:
+        - name: "Update init_server stored variables (consul_configs failed)"
+          set_fact:
+            init_server_stored_vars: "{{ init_server_stored_vars | combine({
+              'consul_configs_applied': (consul_configs_applied | default(false)) | bool
+            }, recursive=True) }}"
+
+        - name: "consul_configs task failed"
+          fail:
+            msg: "init_server consul_configs failed: {{ ansible_failed_result.msg | default(ansible_failed_result) }}"
+      always:
+        - name: "Sync init_server progress file (consul_configs)"
+          copy:
+            dest: "{{ init_server_progress_file }}"
+            content: "{{ {'completed_steps': init_server_completed_steps, 'stored_vars': init_server_stored_vars} | to_nice_json }}"
+            mode: '0600'
+          no_log: true
+  when: "'consul_configs' not in init_server_completed_steps"
+
+- block:
+    - block:
+        - name: "Collect external service credentials"
+          include_tasks: collect_credentials.yml
+
+        - name: "Update init_server stored variables (collect_credentials)"
+          set_fact:
+            init_server_stored_vars: "{{ init_server_stored_vars | combine({
+              'consul_bootstrap_token': (consul_bootstrap_token | default('')) if (consul_bootstrap_token | default('') | length > 0) else init_server_stored_vars.consul_bootstrap_token | default(''),
+              'nomad_bootstrap_token': (nomad_bootstrap_token | default('')) if (nomad_bootstrap_token | default('') | length > 0) else init_server_stored_vars.nomad_bootstrap_token | default(''),
+              'consul_client_agent_token': (consul_client_agent_token | default('')) if (consul_client_agent_token | default('') | length > 0) else init_server_stored_vars.consul_client_agent_token | default(''),
+              'consul_client_default_token': (consul_client_default_token | default('')) if (consul_client_default_token | default('') | length > 0) else init_server_stored_vars.consul_client_default_token | default(''),
+              'consul_server_agent_token': (consul_server_agent_token | default('')) if (consul_server_agent_token | default('') | length > 0) else init_server_stored_vars.consul_server_agent_token | default(''),
+              'consul_server_default_token': (consul_server_default_token | default('')) if (consul_server_default_token | default('') | length > 0) else init_server_stored_vars.consul_server_default_token | default(''),
+              'consul_nomad_token': (consul_nomad_token | default('')) if (consul_nomad_token | default('') | length > 0) else init_server_stored_vars.consul_nomad_token | default(''),
+              'collected_secrets': collected_secrets | default(init_server_stored_vars.collected_secrets | default({}))
+            }, recursive=True) }}"
+          no_log: true
+
+        - name: "Record collect_credentials completion"
+          set_fact:
+            init_server_completed_steps: "{{ (init_server_completed_steps + ['collect_credentials']) | unique }}"
+      rescue:
+        - name: "Update init_server stored variables (collect_credentials failed)"
+          set_fact:
+            init_server_stored_vars: "{{ init_server_stored_vars | combine({
+              'consul_bootstrap_token': (consul_bootstrap_token | default('')) if (consul_bootstrap_token | default('') | length > 0) else init_server_stored_vars.consul_bootstrap_token | default(''),
+              'nomad_bootstrap_token': (nomad_bootstrap_token | default('')) if (nomad_bootstrap_token | default('') | length > 0) else init_server_stored_vars.nomad_bootstrap_token | default(''),
+              'consul_client_agent_token': (consul_client_agent_token | default('')) if (consul_client_agent_token | default('') | length > 0) else init_server_stored_vars.consul_client_agent_token | default(''),
+              'consul_client_default_token': (consul_client_default_token | default('')) if (consul_client_default_token | default('') | length > 0) else init_server_stored_vars.consul_client_default_token | default(''),
+              'consul_server_agent_token': (consul_server_agent_token | default('')) if (consul_server_agent_token | default('') | length > 0) else init_server_stored_vars.consul_server_agent_token | default(''),
+              'consul_server_default_token': (consul_server_default_token | default('')) if (consul_server_default_token | default('') | length > 0) else init_server_stored_vars.consul_server_default_token | default(''),
+              'consul_nomad_token': (consul_nomad_token | default('')) if (consul_nomad_token | default('') | length > 0) else init_server_stored_vars.consul_nomad_token | default(''),
+              'collected_secrets': collected_secrets | default(init_server_stored_vars.collected_secrets | default({}))
+            }, recursive=True) }}"
+          no_log: true
+
+        - name: "collect_credentials task failed"
+          fail:
+            msg: "init_server collect_credentials failed: {{ ansible_failed_result.msg | default(ansible_failed_result) }}"
+      always:
+        - name: "Sync init_server progress file (collect_credentials)"
+          copy:
+            dest: "{{ init_server_progress_file }}"
+            content: "{{ {'completed_steps': init_server_completed_steps, 'stored_vars': init_server_stored_vars} | to_nice_json }}"
+            mode: '0600'
+          no_log: true
+  when: "'collect_credentials' not in init_server_completed_steps"
+
+- block:
+    - block:
+        - name: "Upload Secrets to AWS Secrets Manager"
+          include_role:
+            name: aws_secrets
+          vars:
+            secret_name: "{{ cloud_native_secret_name }}"
+            secret_description: "Cloud Native platform credentials for {{ target_env }} environment"
+
+        - name: "Update init_server stored variables (upload_secrets)"
+          set_fact:
+            init_server_stored_vars: "{{ init_server_stored_vars | combine({
+              'aws_secrets_uploaded': (aws_secrets_uploaded | default(false)) | bool,
+              'collected_secrets': collected_secrets | default(init_server_stored_vars.collected_secrets | default({}))
+            }, recursive=True) }}"
+          no_log: true
+
+        - name: "Record upload_secrets completion"
+          set_fact:
+            init_server_completed_steps: "{{ (init_server_completed_steps + ['upload_secrets']) | unique }}"
+      rescue:
+        - name: "Update init_server stored variables (upload_secrets failed)"
+          set_fact:
+            init_server_stored_vars: "{{ init_server_stored_vars | combine({
+              'aws_secrets_uploaded': (aws_secrets_uploaded | default(false)) | bool,
+              'collected_secrets': collected_secrets | default(init_server_stored_vars.collected_secrets | default({}))
+            }, recursive=True) }}"
+          no_log: true
+
+        - name: "upload_secrets task failed"
+          fail:
+            msg: "init_server upload_secrets failed: {{ ansible_failed_result.msg | default(ansible_failed_result) }}"
+      always:
+        - name: "Sync init_server progress file (upload_secrets)"
+          copy:
+            dest: "{{ init_server_progress_file }}"
+            content: "{{ {'completed_steps': init_server_completed_steps, 'stored_vars': init_server_stored_vars} | to_nice_json }}"
+            mode: '0600'
+          no_log: true
+  when: "'upload_secrets' not in init_server_completed_steps"
+
+- name: "Remove init_server progress file (completed)"
+  file:
+    path: "{{ init_server_progress_file }}"
+    state: absent
+  when:
+    - (init_server_required_steps | difference(init_server_completed_steps)) | length == 0
+
+- name: "Display execution result summary"
+  debug:
+    msg:
+      - "=== Execution completion summary ==="
+      - "ACL Bootstrap: {{ 'OK' if acl_bootstrap_completed else 'SKIP' }}"
+      - "Consul configuration: {{ 'OK' if consul_configs_applied else 'SKIP' }}"
+      - "Nomad Namespaces: {{ 'OK' if nomad_namespaces_created else 'SKIP' }}"
+      - "AWS Secrets: {{ 'OK' if aws_secrets_uploaded else 'SKIP' }}"
+      - "==================="

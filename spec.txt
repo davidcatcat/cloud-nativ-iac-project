@@ -1,0 +1,78 @@
+1. 我要建立一個新的子專案用來產生cloud native architecture相關的權限。
+2. 這個子專案需要建立幾件事情。
+2-1. 建立一個S3 bucket名為 terraform-tfstate-tcg-prod. 這是用來放之後開發團隊使用terraform的tfstate檔案。
+2-2. 建立一個可以寫入ard/token/cloud-native, ard/token/harbor, ard/token/minio三種secret name的iam角色。
+2-3. 建立一個Jenkins Deploy所需要的iam角色。會需要存取2-1的 s3 bucket。並且可以唯讀取得ard/token/cloud-native, ard/token/harbor, ard/token/minio三種secret content。詳細的Policy如下:
+{
+    "Version": "2012-10-17",
+    "Statement": [
+        {
+            "Effect": "Allow",
+            "Action": [
+                "s3:GetObject",
+                "s3:PutObject",
+                "s3:DeleteObject",
+                "s3:ListBucket"
+            ],
+            "Resource": [
+                "arn:aws:s3:::terraform-tfstate-ard",
+                "arn:aws:s3:::terraform-tfstate-ard/*"
+            ]
+        },
+        {
+            "Effect": "Allow",
+            "Action": [
+                "secretsmanager:GetSecretValue",
+                "secretsmanager:DescribeSecret"
+            ],
+            "Condition": {
+                "IpAddress": {
+                    "aws:SourceIp": [
+                        "0.0.0.0/0"
+                    ]
+                }
+            },
+            "Resource": [
+                "arn:aws:secretsmanager:*:*:secret:ard/token/cloud-native*",
+                "arn:aws:secretsmanager:*:*:secret:ard/token/harbor*",
+                "arn:aws:secretsmanager:*:*:secret:ard/token/minio*",
+            ]
+        },
+        {
+            "Effect": "Allow",
+            "Action": [
+                "secretsmanager:GetSecretValue",
+                "secretsmanager:DescribeSecret"
+            ],
+            "Condition": {
+                "StringEquals": {
+                    "aws:SourceVpc": "vpc-0b09d*****b8448ae"
+                }
+            },
+            "Resource": [
+                "arn:aws:secretsmanager:*:*:secret:ard/token/cloud-native*",
+                "arn:aws:secretsmanager:*:*:secret:ard/token/harbor*",
+                "arn:aws:secretsmanager:*:*:secret:ard/token/minio*"
+            ]
+        },
+        {
+            "Sid": "KMSDecryptViaSM",
+            "Effect": "Allow",
+            "Action": [
+                "kms:Decrypt",
+                "kms:DescribeKey"
+            ],
+            "Condition": {
+                "StringEquals": {
+                    "kms:ViaService": "secretsmanager.ap-southeast-1.amazonaws.com"
+                }
+            },
+            "Resource": [
+                "arn:aws:kms:ap-southeast-1:274470921921:key/771d0926-****-****-****-983328d00bdf"
+            ]
+        }
+    ]
+}
+其中 "aws:SourceIp", "aws:SourceIp", KMSDecryptViaSM.Resource需要開成變數讓外部輸入。
+2-4 一開始我會使用local backend建立，後續會使用「-backend-config」及「-migrate-state」將這個tfstate上傳至對應的S3
+3. 請在建立的資源中，若有tag可以填寫的話，需要填上這個專案名，比較容易找到源頭。

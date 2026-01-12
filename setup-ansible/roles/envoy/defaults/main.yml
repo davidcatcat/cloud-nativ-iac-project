@@ -1,0 +1,45 @@
+# roles/envoy/defaults/main.yml
+# Default variables for Envoy role, lowest priority, can be overridden by group_vars, host_vars, etc.
+
+# ========================================
+# Envoy basic configuration
+# ========================================
+envoy_version: "1.31.8"
+envoy_user_name: "envoy"
+envoy_group_name: "envoy"
+
+# ========================================
+# Installation path configuration
+# ========================================
+envoy_install_dir: "/usr/local/bin"
+envoy_binary_name: "envoy"
+envoy_binary_path: "{{ envoy_install_dir }}/{{ envoy_binary_name }}"
+envoy_config_dir: "/etc/envoy"
+envoy_data_dir: "/var/lib/envoy"
+envoy_log_dir: "/var/log/envoy"
+
+# ========================================
+# Service configuration
+# ========================================
+envoy_service_enable_on_boot: true
+envoy_service_state: "started"
+
+# ========================================
+# Network configuration
+# ========================================
+envoy_admin_port: 19000
+envoy_admin_bind_address: "127.0.0.1"
+
+# ========================================
+# Consul integration configuration
+# ========================================
+envoy_consul_connect_enabled: true
+envoy_consul_http_addr: "{{ ansible_default_ipv4.address | default('127.0.0.1') }}:8500"
+envoy_proxy_id: "{{ ansible_hostname }}-proxy"
+
+# ========================================
+# Package dependencies
+# ========================================
+envoy_packages:
+  - curl
+  - ca-certificates

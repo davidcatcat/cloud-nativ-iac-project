@@ -1,0 +1,118 @@
+# Configure Harbor garbage collection schedule
+---
+- name: Set Harbor API basics (GC)
+  set_fact:
+    harbor_api_scheme: "{{ 'https' if harbor_enable_https | default(false) else 'http' }}"
+    harbor_api_port: "{{ harbor_https_port if harbor_enable_https | default(false) else harbor_http_port }}"
+
+- name: Compute Harbor API base URL (GC)
+  set_fact:
+    harbor_api_base_url: "{{ harbor_api_scheme }}://{{ harbor_hostname }}:{{ harbor_api_port }}"
+
+- name: Wait for Harbor API readiness (GC)
+  uri:
+    url: "{{ harbor_api_base_url }}/api/v2.0/health"
+    method: GET
+    status_code: 200
+    validate_certs: "{{ harbor_api_validate_certs | bool }}"
+    user: "admin"
+    password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+  register: harbor_gc_health_response
+  until: harbor_gc_health_response.status == 200
+  retries: 10
+  delay: 6
+  ignore_errors: false
+
+- name: Fetch Harbor GC schedule
+  uri:
+    url: "{{ harbor_api_base_url }}/api/v2.0/system/gc/schedule"
+    method: GET
+    status_code:
+      - 200
+      - 404
+    validate_certs: "{{ harbor_api_validate_certs | bool }}"
+    user: "admin"
+    password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+  register: harbor_gc_current_schedule
+  changed_when: false
+
+- name: Normalize existing GC configuration
+  set_fact:
+    harbor_gc_current_config:
+      schedule: "{{ harbor_gc_current_schedule.json.schedule | default({}) }}"
+      parameters: "{{ harbor_gc_current_schedule.json.parameters | default({}) }}"
+  when: harbor_gc_current_schedule.status == 200
+
+- name: Initialize empty GC configuration
+  set_fact:
+    harbor_gc_current_config:
+      schedule: {}
+      parameters: {}
+  when: harbor_gc_current_config is not defined
+
+- name: Validate Harbor GC cron setting
+  assert:
+    that:
+      - harbor_gc_schedule_cron | default('') | length > 0
+    fail_msg: "必須指定 harbor_gc_schedule_cron（cron 表達式）。預設為每日 03:00。"
+
+- name: Build GC target configuration
+  set_fact:
+    harbor_gc_expected_schedule:
+      type: "Custom"
+      cron: "{{ harbor_gc_schedule_cron }}"
+    harbor_gc_expected_parameters: "{{ {
+      'delete_untagged': harbor_gc_delete_untagged | bool,
+      'workers': harbor_gc_workers | int,
+      'dry_run': harbor_gc_dry_run | bool
+    } | to_yaml | from_yaml }}"
+
+- name: Check if GC schedule requires update
+  set_fact:
+    harbor_gc_update_required: >-
+      {{
+        (harbor_gc_current_config.schedule | default({})) != harbor_gc_expected_schedule
+        or (harbor_gc_current_config.parameters | default({})) != harbor_gc_expected_parameters
+      }}
+
+- name: Normalize GC schedule payloads
+  set_fact:
+    harbor_gc_current_schedule_clean: "{{ (harbor_gc_current_config.schedule | default({})) | dict2items | rejectattr('value', 'equalto', '') | rejectattr('value', 'equalto', none) | list | items2dict }}"
+    harbor_gc_expected_schedule_clean: "{{ harbor_gc_expected_schedule | dict2items | rejectattr('value', 'equalto', '') | rejectattr('value', 'equalto', none) | list | items2dict }}"
+    harbor_gc_current_parameters_clean: "{{ {
+      'delete_untagged': (harbor_gc_current_config.parameters.delete_untagged | default(false)) | bool,
+      'workers': (harbor_gc_current_config.parameters.workers | default(0, true)) | int,
+      'dry_run': (harbor_gc_current_config.parameters.dry_run | default(false)) | bool
+    } | to_yaml | from_yaml }}"
+    harbor_gc_expected_parameters_clean: "{{ harbor_gc_expected_parameters | to_yaml | from_yaml }}"
+  when: harbor_gc_update_required | bool
+
+- name: Recalculate GC update flag with normalized data
+  set_fact:
+    harbor_gc_update_required: >-
+      {{
+        (harbor_gc_current_schedule_clean | default({})) != harbor_gc_expected_schedule_clean
+        or (harbor_gc_current_parameters_clean | default({})) != harbor_gc_expected_parameters_clean
+      }}
+  when: harbor_gc_update_required | bool
+
+- name: Apply Harbor GC schedule
+  uri:
+    url: "{{ harbor_api_base_url }}/api/v2.0/system/gc/schedule"
+    method: PUT
+    status_code:
+      - 200
+      - 201
+      - 204
+    body_format: json
+    body:
+      schedule: "{{ harbor_gc_expected_schedule }}"
+      parameters: "{{ harbor_gc_expected_parameters }}"
+    validate_certs: "{{ harbor_api_validate_certs | bool }}"
+    user: "admin"
+    password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+  register: harbor_gc_schedule_update
+  when: harbor_gc_update_required | bool

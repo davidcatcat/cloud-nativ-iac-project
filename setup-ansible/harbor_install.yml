@@ -1,0 +1,106 @@
+# Harbor 安裝 Playbook (基於實際安裝經驗優化)
+---
+- name: Install and configure Harbor Registry
+  hosts: DOCKER_HUB
+  become: yes
+  gather_facts: yes
+    
+  pre_tasks:
+    - name: Override Harbor admin password from vault when provided
+      set_fact:
+        harbor_admin_password: "{{ vault_harbor_admin_password }}"
+      when: vault_harbor_admin_password is defined and (vault_harbor_admin_password | string | length) > 0
+
+    - name: Update system packages (optional)
+      dnf:
+        name: "*"
+        state: latest
+      when: harbor_update_system | default(false) | bool
+      
+    - name: Ensure required directories exist
+      file:
+        path: "{{ item }}"
+        state: directory
+        mode: '0755'
+      loop:
+        - /data
+        - /var/log/harbor
+        - /opt
+        
+    - name: Check for existing Harbor installation
+      stat:
+        path: /opt/harbor/harbor.yml
+      register: existing_harbor
+      
+    - name: Warning about existing installation
+      debug:
+        msg: "Warning: Existing Harbor installation detected, configuration will be updated"
+      when: existing_harbor.stat.exists
+        
+  roles:
+    - harbor
+    
+  post_tasks:
+    - name: Wait for Harbor services to stabilize
+      pause:
+        seconds: 60
+        prompt: "Waiting for Harbor services to stabilize..."
+        
+    - name: Comprehensive Harbor health check
+      block:
+        - name: Check Harbor web interface
+          uri:
+            url: "http://{{ harbor_hostname }}:{{ harbor_http_port }}"
+            method: GET
+            status_code: 200
+          register: harbor_web_check
+          retries: 5
+          delay: 15
+          
+        - name: Check Harbor API
+          uri:
+            url: "http://{{ harbor_hostname }}:{{ harbor_http_port }}/api/v2.0/systeminfo"
+            method: GET
+            status_code: 200
+          register: harbor_api_check
+          retries: 5
+          delay: 10
+          
+        - name: Verify Docker services
+          shell: docker ps --filter name=harbor | grep -c "Up"
+          register: harbor_running_services
+          changed_when: false
+          
+      rescue:
+        - name: Harbor health check failed
+          debug:
+            msg:
+              - "Harbor health check failed, please check the following items:"
+              - "1. Check Docker service: systemctl status docker"
+              - "2. Check Harbor containers: docker ps -a | grep harbor"
+              - "3. Check Harbor logs: docker-compose -f /opt/harbor/docker-compose.yml logs"
+              - "4. Check firewall settings"
+              - "5. Manual restart: cd /opt/harbor && ./install.sh"
+              
+    - name: Display installation summary
+      debug:
+        msg:
+          - "=================================================================="
+          - "🐳 Harbor Installation Complete"
+          - "=================================================================="
+          - "📍 Access Information:"
+          - "   URL: http://{{ harbor_hostname }}:{{ harbor_http_port }}"
+          - "   Admin Username: admin"
+          - "   Admin Password: {{ harbor_admin_password }}"
+          - "=================================================================="
+          - "🐋 Docker Commands:"
+          - "   Login: docker login {{ harbor_hostname }}:{{ harbor_http_port }}"
+          - "   Test Push: docker pull hello-world"
+          - "             docker tag hello-world {{ harbor_hostname }}:{{ harbor_http_port }}/library/hello-world:latest"
+          - "             docker push {{ harbor_hostname }}:{{ harbor_http_port }}/library/hello-world:latest"
+          - "=================================================================="
+          - "🛠️  Management Commands:"
+          - "   Stop: cd /opt/harbor && docker-compose down"
+          - "   Start: cd /opt/harbor && docker-compose up -d"
+          - "   Reinstall: cd /opt/harbor && ./install.sh"
+          - "=================================================================="

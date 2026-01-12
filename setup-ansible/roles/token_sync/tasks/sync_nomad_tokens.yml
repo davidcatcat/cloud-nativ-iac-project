@@ -1,0 +1,139 @@
+# Sync Nomad Tokens
+---
+- name: "Check Nomad configuration file"
+  stat:
+    path: "{{ nomad_config_path }}"
+  register: nomad_config_exists
+
+- name: "Set Nomad Consul Integration Token"
+  block:
+    - name: "Check if token already exists in consul block"
+      shell: |
+        sed -n '/consul {/,/^}/p' "{{ nomad_config_path }}" | grep -q "token.*="
+      register: token_exists
+      failed_when: false
+      changed_when: false
+
+    - name: "Add Consul Token after marker annotation"
+      lineinfile:
+        path: "{{ nomad_config_path }}"
+        insertafter: "{{ nomad_consul_token_flag | regex_escape() }}"
+        line: '  token = "{{ consul_nomad_integration_token }}"'
+        state: present
+        backup: yes
+      register: nomad_token_added
+      when: token_exists.rc != 0
+
+    - name: "Update existing Consul Token"
+      lineinfile:
+        path: "{{ nomad_config_path }}"
+        regexp: '^\s*token\s*='
+        line: '  token = "{{ consul_nomad_integration_token }}"'
+        state: present
+        backup: yes
+      register: nomad_token_updated
+      when: token_exists.rc == 0
+
+    - name: "Check configuration file content (Debug)"
+      shell: |
+        echo "=== Check token position ==="
+        grep -A5 -B5 "{{ nomad_consul_token_flag }}" "{{ nomad_config_path }}" || echo "Marker annotation not found"
+        echo "=== Check token line ==="
+        grep -n "token" "{{ nomad_config_path }}" || echo "No token line"
+        echo "=== consul block content ==="
+        sed -n '/consul {/,/^}/p' "{{ nomad_config_path }}" || echo "consul block not found"
+      register: config_debug
+      when: ((nomad_token_added is defined and nomad_token_added.changed) or (nomad_token_updated is defined and nomad_token_updated.changed))
+
+    - name: "Display configuration file Debug information"
+      debug:
+        msg: "{{ config_debug.stdout_lines }}"
+      when: ((nomad_token_added is defined and nomad_token_added.changed) or (nomad_token_updated is defined and nomad_token_updated.changed))
+
+    - name: "Verify Nomad configuration syntax"
+      command: nomad config validate "{{ nomad_config_path }}"
+      register: nomad_config_validation
+      when: ((nomad_token_added is defined and nomad_token_added.changed) or (nomad_token_updated is defined and nomad_token_updated.changed))
+      failed_when: false
+
+  when: nomad_config_exists.stat.exists
+
+- name: "Restart Nomad service"
+  systemd:
+    name: nomad
+    state: restarted
+    daemon_reload: yes
+  when: 
+    - restart_services
+    - nomad_config_exists.stat.exists
+    - ((nomad_token_added is defined and nomad_token_added.changed) or (nomad_token_updated is defined and nomad_token_updated.changed))
+
+- name: "Wait for Nomad service to start"
+  wait_for:
+    port: 4646
+    host: 127.0.0.1
+    delay: 5
+    timeout: 60
+  when: 
+    - wait_for_services
+    - nomad_config_exists.stat.exists
+    - ((nomad_token_added is defined and nomad_token_added.changed) or (nomad_token_updated is defined and nomad_token_updated.changed))
+
+- name: "Verify Nomad registration with Consul"
+  uri:
+    url: "http://127.0.0.1:8500/v1/catalog/service/nomad"
+    method: GET
+    headers:
+      X-Consul-Token: "{{ consul_bootstrap_token }}"
+  register: nomad_consul_registration
+  retries: 5
+  delay: 3
+  when: 
+    - nomad_config_exists.stat.exists
+    - ((nomad_token_added is defined and nomad_token_added.changed) or (nomad_token_updated is defined and nomad_token_updated.changed))
+
+- name: "Display Nomad Token configuration results"
+  debug:
+    msg:
+      - >-
+          Token status: {{
+            'Added' if (nomad_token_added is defined and nomad_token_added.changed)
+            else (
+              'Updated' if (nomad_token_updated is defined and nomad_token_updated.changed)
+              else 'No change'
+            )
+          }}
+      - >-
+          Configuration validation: {{
+            'Pass' if (
+              nomad_config_validation is defined and
+              nomad_config_validation.get('rc') is not none and
+              nomad_config_validation.get('rc') == 0
+            ) else (
+              'Failed: ' ~ nomad_config_validation.get('stderr', 'N/A') if (
+                nomad_config_validation is defined and
+                nomad_config_validation.get('rc') is not none
+              ) else (
+                'Skipped' if (
+                  nomad_config_validation is defined and
+                  nomad_config_validation.get('skipped', False)
+                ) else 'Not executed'
+              )
+            )
+          }}
+      - >-
+          Consul registration: {{
+            (nomad_consul_registration.get('json') | length ~ ' services') if (
+              nomad_consul_registration is defined and
+              nomad_consul_registration.get('json') is not none
+            ) else (
+              'Skipped' if (
+                nomad_consul_registration is defined and
+                nomad_consul_registration.get('skipped', False)
+              ) else 'N/A'
+            )
+          }}
+
+- name: "Set Nomad Tokens sync completion status"
+  set_fact:
+    nomad_tokens_synced: true

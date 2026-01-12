@@ -1,0 +1,56 @@
+# roles/consul/defaults/main.yml
+# Role default variables, lowest priority, can be overridden by group_vars, host_vars, etc.
+
+# ========================================
+# Consul basic configuration defaults
+# ========================================
+# consul_version moved to group_vars/all.yml to avoid duplication
+consul_datacenter: "dc1"
+consul_log_level: "INFO"
+
+# ========================================
+# Network and security configuration defaults
+# ========================================
+consul_bind_address: "{{ hostvars[inventory_hostname]['ansible_default_ipv4']['address'] | default('127.0.0.1') }}"
+consul_client_address: "0.0.0.0"
+consul_acl_enabled: true
+consul_acl_default_policy: "deny"
+consul_connect_enabled: true
+
+# ========================================
+# Directory and user configuration defaults
+# ========================================
+consul_install_dir: "/usr/local/bin"
+consul_config_dir: "/etc/consul.d"
+consul_data_dir_base: "/opt/consul"
+consul_user: "consul"
+consul_group: "consul"
+
+
+# ========================================
+# Service configuration defaults
+# ========================================
+consul_service_enable_on_boot: true
+consul_enable_cap_net_bind_service: true
+
+# ========================================
+# Telemetry and observability defaults
+# ========================================
+consul_telemetry_prometheus_retention_time: "60s"
+consul_telemetry_disable_hostname: true
+
+# ========================================
+# Package dependency defaults
+# ========================================
+consul_packages:
+  - unzip
+  - curl
+  - jq
+  - ca-certificates
+  - gnupg2
+
+consul_server_packages:
+  - bind-utils
+
+consul_agent_packages:
+  - dnsmasq

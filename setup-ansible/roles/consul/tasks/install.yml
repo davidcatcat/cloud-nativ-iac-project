@@ -1,0 +1,102 @@
+# roles/consul/tasks/install.yml
+# Handle Consul binary download, installation, dependencies and creation of related users and directories.
+
+- name: Ensure EPEL repository is enabled (for packages like jq)
+  ansible.builtin.yum:
+    name: epel-release
+    state: present
+  when: ansible_os_family == "RedHat"
+  register: epel_install_result
+  ignore_errors: true # Avoid failure on already installed or unsupported systems
+
+- name: Define Consul package dependencies
+  ansible.builtin.set_fact:
+    consul_packages:
+      - unzip        # For decompressing Consul
+      - curl         # May be used for health checks or future tasks
+      - jq           # JSON processing tool (may come from EPEL)
+      - ca-certificates # SSL/TLS certificates
+      - gnupg2       # GPG tools (if download verification needed)
+    consul_server_packages:
+      - bind-utils   # DNS tools (e.g., dig, nslookup)
+
+- name: Install basic Consul dependencies using YUM
+  ansible.builtin.yum:
+    name: "{{ consul_packages
+              + (consul_server_packages if consul_node_type == 'server' else [])
+              + (consul_agent_packages if consul_node_type == 'agent' else []) }}"
+    state: present
+  when: ansible_os_family == "RedHat"
+  register: consul_deps_install_result
+  retries: 3
+  delay: 10
+  until: consul_deps_install_result is succeeded
+
+- name: Create the '{{ consul_group }}' system group for Consul
+  ansible.builtin.group:
+    name: "{{ consul_group }}"
+    system: yes
+    state: present
+
+- name: Create the '{{ consul_user }}' system user for Consul
+  ansible.builtin.user:
+    name: "{{ consul_user }}"
+    group: "{{ consul_group }}"
+    comment: "Consul Service User"
+    shell: /bin/false
+    system: yes
+    state: present
+
+- name: Check current installed Consul version (if any)
+  ansible.builtin.command: "{{ consul_install_dir }}/consul --version"
+  register: consul_version_check_output
+  changed_when: false
+  failed_when: false
+
+- name: Download and unarchive Consul binary if not installed or version mismatch
+  ansible.builtin.unarchive:
+    src: "{{ consul_download_url }}"
+    dest: "{{ consul_install_dir }}"
+    remote_src: yes
+    mode: '0755'
+    owner: root
+    group: root
+    creates: "{{ consul_install_dir }}/consul"
+  when: "consul_version not in consul_version_check_output.stdout | default('')"
+  register: consul_binary_install
+  retries: 3
+  delay: 10
+  until: consul_binary_install is succeeded
+  notify: Restart consul service
+
+- name: Ensure Consul configuration directory '{{ consul_config_dir }}' exists
+  ansible.builtin.file:
+    path: "{{ consul_config_dir }}"
+    state: directory
+    mode: '0755'
+    owner: "{{ consul_user }}"
+    group: "{{ consul_group }}"
+
+- name: Ensure Consul base data directory exists with correct permissions
+  ansible.builtin.file:
+    path: "{{ consul_data_dir_base }}"
+    state: directory
+    mode: '0755'
+    owner: "{{ consul_user }}"
+    group: "{{ consul_group }}"
+
+- name: Ensure Consul data directory for this node exists
+  ansible.builtin.file:
+    path: "{{ consul_data_dir_base }}/{{ consul_node_type }}_{{ inventory_hostname }}"
+    state: directory
+    mode: '0750'
+    owner: "{{ consul_user }}"
+    group: "{{ consul_group }}"
+
+- name: Ensure Consul log directory exists
+  ansible.builtin.file:
+    path: "/var/log/consul"
+    state: directory
+    mode: '0755'
+    owner: "{{ consul_user }}"
+    group: "{{ consul_group }}"

@@ -1,0 +1,22 @@
+# MinIO handlers (Binary version)
+---
+- name: reload systemd
+  systemd:
+    daemon_reload: yes
+
+- name: restart minio
+  systemd:
+    name: "{{ minio_service_name }}"
+    state: restarted
+    enabled: yes
+
+- name: stop minio
+  systemd:
+    name: "{{ minio_service_name }}"
+    state: stopped
+
+- name: start minio
+  systemd:
+    name: "{{ minio_service_name }}"
+    state: started
+    enabled: yes

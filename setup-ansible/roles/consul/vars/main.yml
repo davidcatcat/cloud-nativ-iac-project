@@ -1,0 +1,8 @@
+# roles/consul/vars/main.yml
+# High priority variables, these variables should normally not be overridden
+# Contains computed variables and fixed configurations used by role internal logic
+
+# ========================================
+# Consul download URL (dynamically calculated based on version)
+# ========================================
+consul_download_url: "https://releases.hashicorp.com/consul/{{ consul_version }}/consul_{{ consul_version }}_linux_amd64.zip"

@@ -1,0 +1,23 @@
+# Init Server Role variables
+---
+# Internal variables, not recommended to modify
+consul_binary_path: "/usr/local/bin/consul"
+nomad_binary_path: "/usr/local/bin/nomad"
+
+# Secret collection variable (populated at runtime)
+collected_secrets: {}
+
+# Token storage variables (populated at runtime)
+consul_bootstrap_token: ""
+nomad_bootstrap_token: ""
+consul_client_agent_token: ""
+consul_client_default_token: ""
+consul_server_agent_token: ""
+consul_server_default_token: ""
+consul_nomad_token: ""
+
+# Status tracking
+acl_bootstrap_completed: false
+consul_configs_applied: false
+nomad_namespaces_created: false
+aws_secrets_uploaded: false

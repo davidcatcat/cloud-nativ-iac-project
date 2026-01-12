@@ -1,0 +1,36 @@
+# roles/consul/handlers/main.yml
+- name: Restart consul service if notified
+  ansible.builtin.systemd:
+    name: consul
+    state: restarted
+    enabled: yes
+  listen: "Restart consul service"
+
+- name: Reload systemd and then restart consul service if notified
+  ansible.builtin.systemd:
+    daemon_reload: yes
+  notify: Restart consul service
+  listen: "Reload systemd and restart consul"
+
+- name: Check consul service status before reload
+  ansible.builtin.systemd:
+    name: consul
+  register: consul_service_status
+  listen: "Reload consul agent config"
+
+- name: Reload consul agent configuration if notified
+  ansible.builtin.command: >-
+    {{ consul_install_dir }}/consul reload
+    -http-addr=127.0.0.1:{{ consul_agent_http_port | default(8500) }}
+  when: 
+    - consul_node_type == "agent"
+    - consul_service_status.status.ActiveState == "active"
+  listen: "Reload consul agent config"
+  changed_when: false
+  failed_when: false
+
+- name: Restart dnsmasq service
+  ansible.builtin.systemd:
+    name: dnsmasq
+    state: restarted
+  listen: Restart dnsmasq service

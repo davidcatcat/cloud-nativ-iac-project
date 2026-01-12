@@ -1,0 +1,37 @@
+# Init Server Role default variables
+---
+# AWS Secrets Manager configuration
+# aws_region defined in group_vars/all.yml
+aws_access_key_id: ""
+aws_secret_access_key: ""
+
+# Environment configuration (using target_env passed from inventory)
+# target_env provided by inventory or playbook
+
+# ACL Bootstrap check file locations
+consul_acl_check_file: "/opt/consul/data/.acl_bootstrap_done"
+nomad_acl_check_file: "/opt/nomad/data/.acl_bootstrap_done"
+
+# Consul configuration
+consul_datacenter: "dc1"
+
+# Nomad configuration
+nomad_namespaces:
+  - "services"
+  - "consul-gateway"
+
+# Timeout settings
+consul_bootstrap_timeout: 60
+nomad_bootstrap_timeout: 60
+aws_upload_timeout: 120
+
+# Progress file
+init_server_progress_file: "/tmp/init_server_progress.json"
+
+# Security settings
+require_https: false
+tls_verify: false
+backup_secrets: false
+
+# Execution control
+debug_mode: false

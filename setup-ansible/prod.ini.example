@@ -1,0 +1,40 @@
+# Consul PROD Environment Inventory
+# Derived from DEV inventory, updated with PROD hostnames
+
+[all:vars]
+target_env=prod
+
+[DOCKER_HUB]
+TCG-CN-DOCKERHUB01 ansible_host=TCG-CN-DOCKERHUB01 ansible_user=root
+
+# Consul Infrastructure
+[CONSUL_SERVER]
+TCG-CN-MASTER01 ansible_host=TCG-CN-MASTER01 ansible_user=root
+TCG-CN-MASTER02 ansible_host=TCG-CN-MASTER02 ansible_user=root
+TCG-CN-MASTER03 ansible_host=TCG-CN-MASTER03 ansible_user=root
+
+[NOMAD_SERVER]
+TCG-CN-MASTER01
+TCG-CN-MASTER02
+TCG-CN-MASTER03
+
+[MINIO_CLUSTER]
+TCG-CN-MINIO01 ansible_host=TCG-CN-MINIO01 ansible_user=root
+TCG-CN-MINIO02 ansible_host=TCG-CN-MINIO02 ansible_user=root
+
+[NOMAD_CLIENT]
+TCG-CN-GW01 ansible_host=TCG-CN-GW01 ansible_user=root
+TCG-CN-GW02 ansible_host=TCG-CN-GW02 ansible_user=root
+TCG-CN-ARD01 ansible_host=TCG-CN-ARD01 ansible_user=root
+
+[CONSUL_CLIENT]
+TCG-CN-GW01
+TCG-CN-GW02
+TCG-CN-ARD01
+
+[PROD:children]
+CONSUL_CLIENT
+CONSUL_SERVER
+NOMAD_SERVER
+NOMAD_CLIENT
+DOCKER_HUB

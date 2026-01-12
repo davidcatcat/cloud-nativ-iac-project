@@ -1,0 +1,144 @@
+# {{ ansible_managed }}
+# Nomad Client Configuration
+acl {
+  enabled = true
+}
+datacenter = "{{ nomad_datacenter }}"
+data_dir   = "{{ nomad_data_dir }}"
+log_level  = "{{ nomad_log_level }}"
+enable_syslog = false
+log_file = "/var/log/nomad/nomad.log"
+log_rotate_bytes = 1073741824
+log_rotate_duration = "24h"
+log_rotate_max_files = 10
+region     = "{{ nomad_region }}"
+
+bind_addr = "{{ nomad_bind_address }}"
+
+# Server configuration (disabled on client nodes)
+server {
+  enabled = false
+}
+
+# Client configuration
+client {
+  meta {
+    "connect.sidecar_image" = "harbor.service.consul/docker-hub/envoyproxy/envoy:v{{ envoy_version }}"
+    "consul.token_preflight_check.timeout" = "30s"
+    "consul.service_preflight_check.timeout" = "120s"
+    "consul.token_preflight_check.base" = "1000ms"
+    "consul.service_preflight_check.base" = "1s"
+{% if nomad_client_meta is defined %}
+{% for key, value in nomad_client_meta.items() %}
+    "{{ key }}" = "{{ value }}"
+{% endfor %}
+{% endif %}
+  }
+  
+  enabled = {{ nomad_client_enabled | lower }}
+  
+  # Server addresses to connect to
+  servers = [{% for server in nomad_server_addresses %}"{{ server }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+  
+{% if nomad_client_node_class != "" %}
+  node_class = "{{ nomad_client_node_class }}"
+{% endif %}
+  
+  node_pool = "{{ nomad_client_node_pool }}"
+  
+  # CNI configuration
+  cni_path = "/opt/cni/bin"
+  cni_config_dir = "/opt/cni/config"
+  
+  # Resource configuration
+  reserved {
+    cpu            = 100
+    memory         = 128
+    disk           = 1024
+  }
+  
+  # Allocation directories
+  alloc_dir = "/opt/nomad/alloc"
+  state_dir = "/opt/nomad/client"
+  alloc_mounts_dir = "/opt/nomad/alloc_mounts"
+
+  # Host volume configuration (if needed)
+  host_volume "shared" {
+    path      = "/opt/nomad/volumes/shared"
+    read_only = false
+  }
+}
+
+# Consul integration (Client specific)
+consul {
+  address             = "{{ nomad_consul_address }}"
+  grpc_address        = "{{ nomad_consul_grpc_address }}"
+  client_service_name = "{{ nomad_consul_client_service_name }}"
+  auto_advertise      = {{ nomad_consul_auto_advertise | lower }}
+  # Setup Consul Token Flag (Please do not remove this comment)
+{% if nomad_consul_token is defined and nomad_consul_token != "" %}
+  token               = "{{ nomad_consul_token }}"
+{% endif %}
+  
+  client_auto_join = true
+  
+{% if nomad_consul_tags | length > 0 %}
+  tags = [{% for tag in nomad_consul_tags %}"{{ tag }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+{% endif %}
+}
+
+# Networking
+ports {
+  http = {{ nomad_http_port }}
+  rpc  = {{ nomad_rpc_port }}
+  serf = {{ nomad_serf_port }}
+}
+
+# Plugin configuration
+plugin "docker" {
+  config {
+    
+    # Allow privileged containers (use with caution)
+    allow_privileged = true
+    
+    # Volume configurations
+    volumes = {
+      enabled = true
+    }
+    
+    # Resource limits
+    gc = {
+      image       = true
+      image_delay = "3m"
+      container   = true
+      
+      dangling_containers = {
+        enabled        = true
+        dry_run        = false
+        period         = "5m"
+        creation_grace = "5m"
+      }
+    }
+  }
+}
+
+# Raw exec plugin (use with caution in production)
+plugin "raw_exec" {
+  config {
+    enabled = false
+  }
+}
+
+# Telemetry configuration
+telemetry {
+  collection_interval = "1s"
+  disable_hostname = true
+  prometheus_metrics = true
+  publish_allocation_metrics = true
+  publish_node_metrics = true
+}
+
+# UI configuration
+ui {
+  enabled = false
+}

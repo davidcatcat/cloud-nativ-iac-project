@@ -1,0 +1,36 @@
+# Init Server Role Handlers
+---
+- name: "Restart Consul service"
+  systemd:
+    name: consul
+    state: restarted
+    daemon_reload: yes
+  listen: "restart consul"
+
+- name: "Restart Nomad service"
+  systemd:
+    name: nomad
+    state: restarted
+    daemon_reload: yes
+  listen: "restart nomad"
+
+- name: "Clean up temporary files"
+  file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "/tmp/consul_bootstrap_token"
+    - "/tmp/nomad_bootstrap_token"
+    - "/tmp/collected_secrets.json"
+  listen: "cleanup temp files"
+
+- name: "Verify service status"
+  uri:
+    url: "{{ item }}"
+    method: GET
+    status_code: 200
+  loop:
+    - "http://{{ ansible_default_ipv4.address }}:8500/v1/status/leader"
+    - "http://{{ ansible_default_ipv4.address }}:4646/v1/status/leader"
+  listen: "verify services"
+  ignore_errors: true

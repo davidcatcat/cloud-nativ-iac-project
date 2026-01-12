@@ -1,0 +1,111 @@
+# roles/consul/tasks/main.yml
+# Main entry point for Consul Role, coordinates installation and configuration based on `consul_node_type`.
+
+- name: Validate consul_node_type variable is correctly set
+  ansible.builtin.assert:
+    that:
+      - consul_node_type is defined
+      - consul_node_type in ["server", "agent"]
+    fail_msg: "The variable 'consul_node_type' must be defined and set to either 'server' or 'agent'."
+    quiet: yes
+
+- name: Validate network interface is available
+  ansible.builtin.assert:
+    that:
+      - ansible_default_ipv4 is defined
+      - ansible_default_ipv4.address is defined
+    fail_msg: "Default IPv4 interface is not available. Please check network configuration."
+    quiet: yes
+
+- name: Validate required groups are defined
+  ansible.builtin.assert:
+    that:
+      - groups['CONSUL_SERVER'] is defined
+      - groups['CONSUL_SERVER'] | length > 0
+    fail_msg: "CONSUL_SERVER group must be defined in inventory with at least one host."
+    quiet: yes
+  when: consul_node_type == "agent"
+
+- name: Display information about the Consul node being configured
+  ansible.builtin.debug:
+    msg: "Starting configuration of {{ inventory_hostname }} as a Consul {{ consul_node_type }} node."
+    verbosity: 1
+
+- name: Run Consul role prerequisite validations
+  ansible.builtin.include_tasks: validations.yml
+
+- name: Include tasks for Consul binary installation and basic setup
+  ansible.builtin.include_tasks: install.yml
+  tags: [consul-install]
+
+- name: Include tasks for configuring as a Consul Server
+  ansible.builtin.include_tasks: configure_server.yml
+  when: consul_node_type == "server"
+  tags: [consul-configure, consul-server-configure]
+
+
+- name: Include tasks for configuring as a Consul Agent
+  ansible.builtin.include_tasks: configure_agent.yml
+  when: consul_node_type == "agent"
+  tags: [consul-configure, consul-agent-configure]
+
+- name: Ensure Consul systemd service is properly started and enabled
+  ansible.builtin.systemd:
+    name: consul
+    state: started
+    enabled: "{{ consul_service_enable_on_boot | default(true) }}"
+    daemon_reload: yes
+  register: consul_service_start
+  retries: 3
+  delay: 10
+  until: consul_service_start is succeeded
+  tags: [consul-service]
+
+# These tasks are placed in your Consul role, executed on Consul server nodes
+# and after the consul service start/restart task
+
+- name: Wait for Consul HTTP port {{ consul_server_http_port | default(8500) }} to become available
+  ansible.builtin.wait_for:
+    host: "{{ ansible_default_ipv4.address }}"
+    port: "{{ consul_server_http_port | default(8500) }}"
+    delay: 10         # Initial delay before starting checks
+    timeout: 120      # Maximum time to wait for port to open
+    state: started
+  when:
+    - consul_node_type == "server"
+    - consul_service_start is succeeded
+
+- name: Verify Consul leader election (run once from first server)
+  ansible.builtin.uri:
+    url: "http://{{ ansible_default_ipv4.address }}:{{ consul_server_http_port | default(8500) }}/v1/status/leader"
+    method: GET
+    status_code: 200
+    return_content: yes
+  register: consul_leader_check_output
+  until: 
+    - consul_leader_check_output.status == 200
+    - consul_leader_check_output.content | trim | length > 2
+  retries: 15
+  delay: 5
+  changed_when: false
+  run_once: true
+  delegate_to: "{{ groups['CONSUL_SERVER'][0] }}"
+  when:
+    - consul_node_type == "server"
+    - groups['CONSUL_SERVER'] is defined
+    - groups['CONSUL_SERVER'] | length > 0
+    - inventory_hostname == groups['CONSUL_SERVER'][0]
+
+
+- name: Display Consul leader election success message
+  ansible.builtin.debug:
+    msg: "Consul leader election verified successfully. Leader is: {{ consul_leader_check_output.content | trim }}"
+  run_once: true
+  delegate_to: "{{ groups['CONSUL_SERVER'][0] }}"
+  when:
+    - consul_node_type == "server"
+    - groups['CONSUL_SERVER'] is defined
+    - groups['CONSUL_SERVER'] | length > 0
+    - consul_leader_check_output is defined
+    - consul_leader_check_output.status == 200
+    - inventory_hostname == groups['CONSUL_SERVER'][0]

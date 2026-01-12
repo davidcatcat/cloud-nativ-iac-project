@@ -1,0 +1,53 @@
+# Sync Consul Tokens
+---
+- name: "Debug Consul sync conditions"
+  debug:
+    msg:
+      - "Consul node type: {{ consul_node_type | default('undefined') }}"
+      - "Using server token set: {{ ((consul_node_type | default('')) == 'server') | ternary('yes', 'no') }}"
+
+- name: "Calculate Consul Agent/Default Token"
+  set_fact:
+    consul_agent_token_target: "{{ consul_server_agent_token if (consul_node_type | default('')) == 'server' else consul_client_agent_token }}"
+    consul_default_token_target: "{{ consul_server_default_token if (consul_node_type | default('')) == 'server' else consul_client_default_token }}"
+
+- name: "Set Consul Agent Token"
+  command: consul acl set-agent-token agent "{{ consul_agent_token_target }}"
+  environment:
+    CONSUL_HTTP_TOKEN: "{{ consul_bootstrap_token }}"
+    CONSUL_HTTP_ADDR: "127.0.0.1:8500"
+  register: set_agent_token_result
+  when: consul_agent_token_target | default('') | length > 0
+
+- name: "Set Consul Default Token"
+  command: consul acl set-agent-token default "{{ consul_default_token_target }}"
+  environment:
+    CONSUL_HTTP_TOKEN: "{{ consul_bootstrap_token }}"
+    CONSUL_HTTP_ADDR: "127.0.0.1:8500"
+  register: set_default_token_result
+  when: consul_default_token_target | default('') | length > 0
+
+- name: "Verify Agent Token configuration result"
+  debug:
+    msg: 
+      - "Agent Token configuration result: {{ set_agent_token_result.rc | default('N/A') }}"
+      - "Output: {{ set_agent_token_result.stdout | default('') }}"
+      - "Error: {{ set_agent_token_result.stderr | default('None') }}"
+  when: set_agent_token_result is defined
+
+- name: "Verify Default Token configuration result"
+  debug:
+    msg:
+      - "Default Token configuration result: {{ set_default_token_result.rc | default('N/A') }}"
+      - "Output: {{ set_default_token_result.stdout | default('') }}"
+      - "Error: {{ set_default_token_result.stderr | default('None') }}"
+  when: set_default_token_result is defined
+
+- name: "Wait for Agent Token to take effect"
+  pause:
+    seconds: 3
+
+
+- name: "Set Consul Tokens sync completion status"
+  set_fact:
+    consul_tokens_synced: true

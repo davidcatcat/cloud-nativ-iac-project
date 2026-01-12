@@ -1,0 +1,19 @@
+[connection]
+id={{ network_manager_profile_id }}
+uuid={{ network_manager_profile_uuid }}
+type={{ network_manager_profile_type }}
+
+autoconnect={{ 'true' if network_manager_autoconnect else 'false' }}
+
+[ipv4]
+method={{ network_manager_ipv4_method }}
+{% if network_manager_ipv4_dns | length > 0 %}
+dns={{ (network_manager_ipv4_dns | join(';')) ~ ';' }}
+{% endif %}
+ignore-auto-dns={{ 'true' if network_manager_ipv4_ignore_auto_dns else 'false' }}
+dns-priority={{ network_manager_ipv4_dns_priority }}
+dns-search=node.consul
+[ipv6]
+method={{ network_manager_ipv6_method }}
+
+[ethernet]

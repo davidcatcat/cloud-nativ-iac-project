@@ -1,0 +1,289 @@
+pipeline {
+    agent any
+
+    environment {
+        ANSIBLE_CONFIG     = "${env.WORKSPACE}/setup-ansible/ansible.cfg"
+        ANSIBLE_LOCAL_TEMP = "${env.WORKSPACE}/.ansible/tmp"
+        INVENTORY_FILE     = "${env.WORKSPACE}/tmp/client_inventory.ini"
+        PATH               = "/var/lib/jenkins/tools/hudson.tasks.Maven_MavenInstallation/Default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    }
+
+    options {
+        timestamps()
+        buildDiscarder(logRotator(numToKeepStr: '3'))
+    }
+
+    parameters {
+        string(name: 'ENVIRONMENT', defaultValue: 'dev', description: '部署環境代號 (對應 group_vars 與 target_env)')
+        string(name: 'SOURCE_PROJECT', defaultValue: 'DEV - Cloud Native Script Build', description: '來源 Jenkins 專案名稱 (例：DEV - Cloud Native Script Build)')
+        string(name: 'SOURCE_BUILD', defaultValue: '', description: "來源 Build 編號，留空時使用 lastSuccessfulBuild；可輸入如 '\$BUILD_NUMBER'")
+        string(name: 'SOURCE_ARTIFACT_FILTER', defaultValue: '*', description: '要拷貝的檔案 (Ant pattern，預設全量)')
+        string(name: 'SOURCE_ZIP_NAME', defaultValue: 'cloud-native.zip', description: '拷貝後需解壓縮的檔案名稱 (留空則略過解壓)')
+        credentials(name: 'SSH_KEY_CREDENTIAL', defaultValue: '', description: '存取目標主機的 SSH Private Key 憑證')
+        text(name: 'SERVER_HOSTS_JSON', defaultValue: '''[
+  {
+    "name": "TCG-DEV-CLOUD-MASTER01",
+    "address": "10.80.0.46",
+    "vars": {
+      "ansible_user": "root"
+    },
+    "groups": ["CONSUL_SERVER", "NOMAD_SERVER"]
+  },
+  {
+    "name": "TCG-DEV-CLOUD-MASTER02",
+    "address": "10.80.0.52",
+    "vars": {
+      "ansible_user": "root"
+    },
+    "groups": ["CONSUL_SERVER", "NOMAD_SERVER"]
+  },
+  {
+    "name": "TCG-DEV-CLOUD-MASTER03",
+    "address": "10.80.0.60",
+    "vars": {
+      "ansible_user": "root"
+    },
+    "groups": ["CONSUL_SERVER", "NOMAD_SERVER"]
+  }
+]''', description: 'SERVER 節點清單 (JSON，請參考 dev.ini 結構)')
+        text(name: 'CLIENT_HOSTS_JSON', defaultValue: '''[
+  {
+    "name": "TCG-DEV-NOMAD-NODE01",
+    "address": "10.80.0.69",
+    "vars": {
+      "ansible_user": "root",
+      "nomad_client_node_pool": "gateway"
+    },
+    "groups": ["NOMAD_CLIENT", "CONSUL_CLIENT"]
+  },
+  {
+    "name": "TCG-DEV-NOMAD-NODE02",
+    "address": "10.80.0.70",
+    "vars": {
+      "ansible_user": "root",
+      "nomad_client_node_pool": "gateway"
+    },
+    "groups": ["NOMAD_CLIENT", "CONSUL_CLIENT"]
+  },
+  {
+    "name": "TCG-DEV-NOMAD-NODE03",
+    "address": "10.80.0.71",
+    "vars": {
+      "ansible_user": "root",
+      "nomad_client_node_pool": "tcg-ard"
+    },
+    "groups": ["NOMAD_CLIENT", "CONSUL_CLIENT"]
+  }
+]''', description: 'CLIENT 節點清單 (JSON，請參考 dev.ini 結構)')
+        text(name: 'GROUP_VARS_YAML', defaultValue: '''
+nomad_client_node_class: "compute"
+nomad_client_meta:
+  workload_type: "general,compute"
+  environment: "dev"
+  zone: "compute"
+
+docker_insecure_registries:
+  - "10.80.0.77"
+  - "harbor.service.consul"
+
+
+''', description: 'group_vars/<ENV>.yml 內容 (YAML)')
+
+
+    }
+
+    stages {
+
+        stage('Clean Workspace') {
+            steps {
+                cleanWs deleteDirs: true
+            }
+        }
+
+        stage('Fetch Upstream Artifacts') {
+            steps {
+                script {
+                    String project = params.SOURCE_PROJECT?.trim()
+                    if (!project) {
+                        error 'SOURCE_PROJECT 不可為空'
+                    }
+
+                    String filter = params.SOURCE_ARTIFACT_FILTER?.trim() ?: '*'
+                    def selector = params.SOURCE_BUILD?.trim() ?
+                        specific(params.SOURCE_BUILD.trim()) :
+                        lastSuccessful()
+
+                    copyArtifacts filter: filter,
+                                  fingerprintArtifacts: true,
+                                  projectName: project,
+                                  selector: selector
+                }
+            }
+        }
+
+        stage('Extract Source Archive') {
+            steps {
+                script {
+                    String zipName = params.SOURCE_ZIP_NAME?.trim()
+                    if (!zipName) {
+                        error 'SOURCE_ZIP_NAME 不可為空'
+                    }
+                    if (!fileExists(zipName)) {
+                        error "找不到壓縮檔 ${zipName}"
+                    }
+                    sh label: "解壓縮 ${zipName}", script: """
+                        unzip -oq '${zipName}'
+                    """
+                }
+            }
+        }
+
+        stage('Setup Workspace') {
+            steps {
+                script {
+                    sh label: '建立暫存目錄', script: '''
+                        mkdir -p "${ANSIBLE_LOCAL_TEMP}"
+                        mkdir -p "$(dirname "${INVENTORY_FILE}")"
+                    '''
+                }
+            }
+        }
+
+        stage('Update Group Vars') {
+            steps {
+                script {
+                    def envSlug = params.ENVIRONMENT?.trim()?.toLowerCase()
+                    if (!envSlug) {
+                        error 'ENVIRONMENT 不可為空'
+                    }
+                    def yamlContent = params.GROUP_VARS_YAML ?: ''
+                    if (!yamlContent.trim()) {
+                        error 'GROUP_VARS_YAML 不可為空'
+                    }
+                    def yamlPath = "${env.WORKSPACE}/tmp/group_vars_${envSlug}.yml"
+                    def scriptsDir = [
+                        'jenkins/scripts',
+                        'cloud-native/jenkins/scripts'
+                    ].find { fileExists("${it}/update_group_vars.py") }
+                    if (!scriptsDir) {
+                        error '找不到 update_group_vars.py，請確認制品中包含 jenkins/scripts'
+                    }
+                    writeFile file: yamlPath, text: yamlContent.endsWith("\n") ? yamlContent : yamlContent + "\n"
+
+                    sh label: '覆寫 group_vars', script: """
+                        python3 "${scriptsDir}/update_group_vars.py" \\
+                          --env '${envSlug}' \\
+                          --content-file '${yamlPath}'
+                    """.stripIndent().trim()
+                }
+            }
+        }
+
+        stage('Prepare Inventory JSON') {
+            steps {
+                script {
+                    def envName = params.ENVIRONMENT?.trim()
+                    if (!envName) {
+                        error 'ENVIRONMENT 不可為空'
+                    }
+                    envName = envName.toLowerCase()
+                    def scriptsDir = [
+                        'jenkins/scripts',
+                        'cloud-native/jenkins/scripts'
+                    ].find { fileExists("${it}/build_inventory.py") }
+                    if (!scriptsDir) {
+                        error '找不到 build_inventory.py，請確認制品中包含 jenkins/scripts'
+                    }
+                    def serverRaw = params.SERVER_HOSTS_JSON?.trim()
+                    if (!serverRaw) {
+                        error 'SERVER_HOSTS_JSON 不可為空'
+                    }
+                    def clientRaw = params.CLIENT_HOSTS_JSON?.trim()
+                    if (!clientRaw) {
+                        error 'CLIENT_HOSTS_JSON 不可為空'
+                    }
+                    def mergedJson = mergeHostsJson(serverRaw, clientRaw)
+                    def jsonPath = "${env.WORKSPACE}/tmp/merged_hosts.json"
+                    writeFile file: jsonPath, text: mergedJson.endsWith("\n") ? mergedJson : mergedJson + "\n"
+
+                    sh label: '產生 inventory', script: """
+                        python3 "${scriptsDir}/build_inventory.py" \\
+                          --json '${jsonPath}' \\
+                          --output '${env.INVENTORY_FILE}' \\
+                          --env '${envName}'
+                    """.stripIndent().trim()
+                }
+            }
+        }
+
+        stage('Ansible Syntax Check') {
+            steps {
+                script {
+                    
+                    if (!params.SSH_KEY_CREDENTIAL?.trim()) {
+                        error '請提供 SSH_KEY_CREDENTIAL 憑證'
+                    }
+                    withCredentials([sshUserPrivateKey(credentialsId: params.SSH_KEY_CREDENTIAL.trim(),
+                                                       keyFileVariable: 'SSH_KEY_FILE')]) {
+                        withEnv(["ANSIBLE_PRIVATE_KEY_FILE=${env.SSH_KEY_FILE}",
+                                 "ANSIBLE_SSH_ARGS=-o StrictHostKeyChecking=no"]) {
+                            sh label: 'Syntax Check client playbooks', script: """
+                                ansible-playbook -i "${INVENTORY_FILE}" \\
+                                  setup-ansible/consul_agent.yml setup-ansible/nomad_client.yml \\
+                                  --syntax-check
+                            """.stripIndent().trim()
+                        }
+                    }
+                }
+            }
+        }
+
+        stage('Deploy Client Playbooks') {
+            steps {
+                script {
+                    def envSlug = params.ENVIRONMENT?.trim()?.toLowerCase()
+                    if (!params.SSH_KEY_CREDENTIAL?.trim()) {
+                        error '請提供 SSH_KEY_CREDENTIAL 憑證'
+                    }
+                    withCredentials([sshUserPrivateKey(credentialsId: params.SSH_KEY_CREDENTIAL.trim(),
+                                                       keyFileVariable: 'SSH_KEY_FILE')]) {
+                        withEnv(["ANSIBLE_PRIVATE_KEY_FILE=${env.SSH_KEY_FILE}",
+                                 "ANSIBLE_SSH_ARGS=-o StrictHostKeyChecking=no"]) {
+                            
+                            sh label: '執行 consul_agent + nomad_client', script: """
+                                ansible-playbook -i "${INVENTORY_FILE}" \\
+                                  setup-ansible/consul_agent.yml setup-ansible/nomad_client.yml \\
+                                  --diff
+                            """.stripIndent().trim()
+                        }
+                    }
+                }
+            }
+        }
+
+    }
+
+    post {
+        success {
+            archiveArtifacts artifacts: 'tmp/client_inventory.ini', allowEmptyArchive: false
+            cleanWs deleteDirs: true
+        }
+        failure {
+            cleanWs deleteDirs: true
+        }
+    }
+}
+
+@NonCPS
+def mergeHostsJson(String serverRaw, String clientRaw) {
+    def slurper = new groovy.json.JsonSlurper()
+    def serverList = slurper.parseText(serverRaw)
+    def clientList = slurper.parseText(clientRaw)
+    if (!(serverList instanceof List) || !(clientList instanceof List)) {
+        throw new IllegalArgumentException('SERVER_HOSTS_JSON 或 CLIENT_HOSTS_JSON 應為 JSON array')
+    }
+    def mergedHosts = []
+    mergedHosts.addAll(serverList)
+    mergedHosts.addAll(clientList)
+    return groovy.json.JsonOutput.prettyPrint(groovy.json.JsonOutput.toJson(mergedHosts))
+}

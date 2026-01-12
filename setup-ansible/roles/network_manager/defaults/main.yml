@@ -1,0 +1,22 @@
+---
+# Default variables for network_manager role
+
+network_manager_enabled: true
+network_manager_skip_when_docker: true
+
+network_manager_profile_id: "consul"
+network_manager_profile_uuid: "aee575d5-be99-4d6d-afdc-ea3d156a834e"
+network_manager_profile_type: "ethernet"
+network_manager_autoconnect: true
+network_manager_profile_filename: "{{ network_manager_profile_id }}.nmconnection"
+
+network_manager_ipv4_method: "auto"
+network_manager_ipv4_dns: ["127.0.0.1"]
+network_manager_ipv4_ignore_auto_dns: false
+network_manager_ipv4_dns_priority: 200
+
+network_manager_ipv6_method: "auto"
+
+network_manager_connection_dir: "/etc/NetworkManager/system-connections"
+
+network_manager_service_name: "consul-nm-apply.service"

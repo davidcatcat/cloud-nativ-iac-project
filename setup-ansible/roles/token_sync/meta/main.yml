@@ -1,0 +1,22 @@
+# Role metadata for Token Sync
+---
+galaxy_info:
+  author: ARD Team
+  description: AWS Secrets Manager token synchronization for Consul/Nomad
+  company: tc
+  license: MIT
+  min_ansible_version: "2.9"
+  
+  platforms:
+    - name: EL
+      versions:
+        - "8"
+        - "9"
+
+  galaxy_tags:
+    - tokens
+    - aws
+    - secrets-manager
+    - security
+
+dependencies: []

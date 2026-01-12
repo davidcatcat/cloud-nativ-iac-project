@@ -1,0 +1,22 @@
+# Role metadata and dependencies for Nomad
+---
+galaxy_info:
+  author: DevOps Team
+  description: HashiCorp Nomad cluster deployment and configuration
+  company: Your Company
+  license: MIT
+  min_ansible_version: "2.9"
+  
+  platforms:
+    - name: EL
+      versions:
+        - "8"
+        - "9"
+
+  galaxy_tags:
+    - nomad
+    - hashicorp
+    - orchestration
+    - containers
+
+dependencies: []

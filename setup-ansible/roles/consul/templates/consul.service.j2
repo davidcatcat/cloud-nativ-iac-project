@@ -1,0 +1,22 @@
+[Unit]
+Description="HashiCorp Consul Distributed Service Mesh & Discovery"
+Requires=network-online.target
+After=network-online.target
+ConditionFileNotEmpty={{ consul_config_dir }}/consul_config.json
+
+[Service]
+User={{ consul_user }}
+Group={{ consul_group }}
+ExecStart={{ consul_exec_command }}
+ExecStop={{ consul_install_dir }}/consul leave
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=process
+Restart=on-failure
+RestartSec=5s
+StartLimitBurst=3
+LimitNOFILE=65536
+StandardOutput=append:/var/log/consul/consul.log
+StandardError=append:/var/log/consul/consul.log
+
+[Install]
+WantedBy=multi-user.target

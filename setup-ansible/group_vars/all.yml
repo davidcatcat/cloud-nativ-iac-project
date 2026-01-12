@@ -1,0 +1,273 @@
+# group_vars/all.yml
+# 所有主機的共用變數配置
+
+# ========================================
+# Consul 基本配置
+# ========================================
+consul_version: "1.20.6"
+consul_datacenter: "dc1"
+consul_log_level: "INFO"
+
+# ========================================
+# 網路與安全配置
+# ========================================
+consul_bind_address: "{{ ansible_default_ipv4.address }}"
+consul_client_address: "0.0.0.0"  # API 客戶端連接地址 (0.0.0.0=所有介面, 127.0.0.1=僅本機)
+consul_acl_enabled: true
+consul_acl_default_policy: "deny"
+consul_connect_enabled: true
+
+# ========================================
+# 目錄與用戶配置
+# ========================================
+consul_install_dir: "/usr/local/bin"
+consul_config_dir: "/etc/consul.d"
+consul_data_dir_base: "/opt/consul"
+consul_user: "consul"
+consul_group: "consul"
+consul_agent_recursors:
+- "{{ ansible_default_ipv4.address }}"
+
+
+# ========================================  
+# 套件相依性配置
+# ========================================
+consul_packages:
+  - unzip
+  - curl
+  - jq
+  - ca-certificates
+  - gnupg2
+
+consul_server_packages:
+  - bind-utils
+
+envoy_packages:
+  - curl
+  - ca-certificates
+
+# ========================================
+# Envoy 基本配置
+# ========================================
+envoy_version: "1.31.8"
+envoy_user_name: "envoy"
+envoy_group_name: "envoy"
+envoy_install_dir: "/usr/local/bin"
+
+# ========================================
+# 服務配置
+# ========================================
+consul_service_enable_on_boot: true
+
+# ========================================
+# Nomad 基本配置
+# ========================================
+nomad_version: "1.10.3"
+nomad_datacenter: "{{ consul_datacenter }}"
+nomad_region: "global"
+nomad_log_level: "{{ consul_log_level }}"
+
+# ========================================
+# Nomad 網路配置
+# ========================================
+nomad_http_port: 4646
+nomad_rpc_port: 4647
+nomad_serf_port: 4648
+
+# ========================================
+# Nomad 目錄配置
+# ========================================
+nomad_install_dir: "/usr/local/bin"
+nomad_config_dir: "/etc/nomad.d"
+nomad_data_dir: "/opt/nomad"
+nomad_user: "root"
+nomad_group: "root"
+
+# ========================================
+# Nomad 服務配置
+# ========================================
+nomad_service_enable_on_boot: true
+
+# ========================================
+# MinIO 集群配置
+# ========================================
+# MinIO 集群模式設定
+minio_cluster_mode: true
+
+# MinIO Binary 配置
+minio_version: "RELEASE.2025-07-23T15-54-02Z"
+minio_download_url: "https://dl.min.io/server/minio/release/linux-amd64/archive/minio.{{ minio_version }}"
+
+# MinIO 網路配置
+minio_api_port: 9000
+minio_console_port: 9001
+minio_bind_address: "0.0.0.0"
+
+# MinIO 認證資訊
+minio_root_user: "minioadmin"
+minio_root_password: "minioadmin123"
+
+# MinIO 目錄配置
+minio_data_dir: "/data/minio"
+minio_config_dir: "/etc/minio"
+minio_log_dir: "/var/log/minio"
+
+# MinIO 使用者配置
+minio_user: "minio"
+minio_group: "minio"
+minio_uid: 1001
+minio_gid: 1001
+
+# MinIO 服務配置
+minio_service_name: "minio"
+minio_service_enabled: true
+minio_service_state: "started"
+
+# ========================================
+# Harbor Registry 配置
+# ========================================
+# Harbor 版本配置
+harbor_version: "2.13.2"
+harbor_download_url: "https://github.com/goharbor/harbor/releases/download/v{{ harbor_version }}/harbor-offline-installer-v{{ harbor_version }}.tgz"
+harbor_install_dir: "/opt"
+harbor_home: "{{ harbor_install_dir }}/harbor"
+
+# Harbor 網路配置
+harbor_hostname: "{{ ansible_default_ipv4.address }}"
+harbor_http_port: 80
+harbor_https_port: 443
+
+# Harbor 管理員配置
+harbor_admin_password: "1qaz2wsx"
+
+# Harbor 服務配置
+harbor_db_password: "root123"
+harbor_data_volume: "/data"
+
+# Docker 配置 (只保留必要的網路設定)
+docker_daemon_config:
+  bip: "172.27.0.1/16"
+  default-address-pools:
+    - base: "172.26.0.0/16"
+      size: 24
+
+# Harbor 組件配置
+harbor_with_clair: false
+harbor_with_trivy: true
+harbor_with_chartmuseum: true
+
+# Harbor 安裝選項
+harbor_force_network_cleanup: true
+harbor_enable_https: false
+# ========================================
+# Docker Registry 配置 (Nomad Client 使用)
+# ========================================
+# 不安全的 registry 列表
+docker_insecure_registries:
+  - "10.80.0.77"
+  - "harbor.service.consul"
+
+# ========================================
+# AWS Secrets Manager 配置
+# ========================================
+aws_region: "ap-southeast-1"
+aws_access_key_id: ""
+aws_secret_access_key: ""
+
+# Secret 命名規則
+cloud_native_secret_name: >-
+  {%- set env = target_env | default('dev') -%}
+  {%- if env in ['dev', 'sit'] -%}
+  ard/token/cloud-native/{{ env }}
+  {%- else -%}
+  ard/token/cloud-native
+  {%- endif -%}
+
+minio_secret_name: >-
+  {%- set env = target_env | default('dev') -%}
+  {%- if env in ['dev', 'sit'] -%}
+  ard/token/minio/{{ env }}
+  {%- else -%}
+  ard/token/minio
+  {%- endif -%}
+
+harbor_secret_name: >-
+  {%- set env = target_env | default('dev') -%}
+  {%- if env in ['dev', 'sit'] -%}
+  ard/token/harbor/{{ env }}
+  {%- else -%}
+  ard/token/harbor
+  {%- endif -%}
+
+
+# ========================================
+# ACL Bootstrap 配置
+# ========================================
+consul_acl_check_file: "/opt/consul/data/.acl_bootstrap_done"
+nomad_acl_check_file: "/opt/nomad/data/.acl_bootstrap_done"
+
+# ========================================
+# Nomad 命名空間配置
+# ========================================
+nomad_namespaces:
+  - "services"
+  - "consul-gateway"
+
+# ========================================
+# Token Sync 配置
+# ========================================
+# 服務配置檔案路徑
+nomad_config_path: "/etc/nomad.d/nomad.hcl"
+
+# Nomad 標記註解（用於定位 token 插入位置）
+nomad_consul_token_flag: "# Setup Consul Token Flag (Please do not remove this comment)"
+
+# 服務重啟控制
+restart_services: true
+wait_for_services: true
+
+# 執行控制
+debug_mode: false
+
+# ========================================
+# Error Handling and Retry Configuration
+# ========================================
+# Service startup and health check timeouts
+service_startup_retries: 10
+service_startup_delay: 10
+service_startup_timeout: 300
+
+# HTTP API timeouts and retries
+api_request_retries: 5
+api_request_delay: 5
+api_request_timeout: 30
+
+# File download timeouts and retries
+download_retries: 3
+download_delay: 10
+download_timeout: 300
+
+# AWS operations timeouts and retries
+aws_operation_retries: 5
+aws_operation_delay: 10
+aws_operation_timeout: 120
+
+# Network connectivity timeouts
+network_connectivity_timeout: 30
+network_connectivity_retries: 3
+
+# Bootstrap operation timeouts
+bootstrap_retry_limit: 3
+bootstrap_retry_delay: 30
+bootstrap_timeout: 300
+
+# System resource checks
+max_cpu_usage_threshold: 90
+max_memory_usage_threshold: 85
+min_disk_space_gb: 5
+
+# Rollback configuration
+enable_rollback_on_failure: true
+backup_config_files: true
+rollback_timeout: 180
+dnsmasq_consul_bind_dynamic: true

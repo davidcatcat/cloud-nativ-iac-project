@@ -1,0 +1,10 @@
+# nomad_server.yml
+
+- name: Deploy and Configure Nomad Server Cluster
+  hosts: NOMAD_SERVER
+  gather_facts: yes
+  become: yes
+  roles:
+    - role: nomad
+      nomad_node_type: server
+      tags: [nomad, nomad-server, core-infra]

@@ -1,0 +1,114 @@
+# Create or update Harbor Robot Account
+---
+- name: "Set Harbor API basic information"
+  set_fact:
+    harbor_api_scheme: "{{ 'https' if harbor_enable_https | default(false) else 'http' }}"
+    harbor_api_port: "{{ harbor_https_port if harbor_enable_https | default(false) else harbor_http_port }}"
+
+- name: "Calculate Harbor API Base URL"
+  set_fact:
+    harbor_api_base_url: "{{ harbor_api_scheme }}://{{ harbor_hostname }}:{{ harbor_api_port }}"
+
+- name: "Confirm Robot Account level settings"
+  assert:
+    that:
+      - (harbor_robot_level | default('system')) | lower == 'system'
+    fail_msg: "Current process only supports system level Harbor Robot Account, please set harbor_robot_level to 'system'"
+
+- name: "Set Robot Account target name"
+  set_fact:
+    harbor_robot_full_name: "{{ 'robot$' ~ harbor_robot_account_name }}"
+
+- name: "Set Harbor Robot API base path"
+  set_fact:
+    harbor_robot_api_base: "{{ harbor_api_base_url }}/api/v2.0/robots"
+
+- name: "Initialize Robot Account permissions list"
+  set_fact:
+    harbor_robot_permissions_final: []
+
+- name: "Add default project permissions"
+  set_fact:
+    harbor_robot_permissions_final: "{{ (harbor_robot_permissions_final + [
+      {
+        'kind': 'project',
+        'namespace': 'library',
+        'access': harbor_robot_project_access
+      }
+    ]) | to_yaml | from_yaml }}"
+
+- name: "Add additional project permissions"
+  set_fact:
+    harbor_robot_permissions_final: "{{ (harbor_robot_permissions_final + [
+      {
+        'kind': 'project',
+        'namespace': item,
+        'access': harbor_robot_project_access
+      }
+    ]) | to_yaml | from_yaml }}"
+  loop: "{{ harbor_additional_projects | default([]) }}"
+  loop_control:
+    label: "{{ item }}"
+  when:
+    - harbor_additional_projects | default([]) | length > 0
+    - item | default('') | length > 0
+    - item != 'library'
+
+- name: "Prepare Harbor Robot Account request content"
+  set_fact:
+    harbor_robot_payload_create: >-
+      {{ {
+          'name': harbor_robot_account_name,
+          'description': harbor_robot_account_description,
+          'disable': harbor_robot_disable | bool,
+          'duration': harbor_robot_duration | int,
+          'level': 'system',
+          'permissions': harbor_robot_permissions_final
+        }
+      }}
+
+- name: "Wait for Harbor API to be ready"
+  uri:
+    url: "{{ harbor_api_base_url }}/api/v2.0/health"
+    method: GET
+    status_code: 200
+    validate_certs: "{{ harbor_api_validate_certs | bool }}"
+    user: "admin"
+    password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+  register: harbor_health_response
+  until: harbor_health_response.status == 200
+  retries: 10
+  delay: 6
+  ignore_errors: false
+
+- name: "Create Harbor Robot Account"
+  uri:
+    url: "{{ harbor_robot_api_base }}"
+    method: POST
+    body_format: json
+    body: "{{ harbor_robot_payload_create }}"
+    status_code: 201
+    validate_certs: "{{ harbor_api_validate_certs | bool }}"
+    user: "admin"
+    password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+  register: harbor_robot_create
+  no_log: "{{ harbor_robot_no_log | default(true) }}"
+
+- name: "Set Robot Account information"
+  set_fact:
+    harbor_robot_account:
+      name: "{{ harbor_robot_create.json.name }}"
+      secret: "{{ harbor_robot_create.json.secret }}"
+      id: "{{ harbor_robot_create.json.id }}"
+  no_log: "{{ harbor_robot_no_log | default(true) }}"
+
+- name: "Verify Robot Account creation result"
+  assert:
+    that:
+      - harbor_robot_account.name is defined
+      - harbor_robot_account.name | length > 0
+      - harbor_robot_account.secret is defined
+      - harbor_robot_account.secret | length > 0
+    fail_msg: "Harbor Robot Account creation failed, missing required information"

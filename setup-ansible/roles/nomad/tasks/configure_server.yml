@@ -1,0 +1,84 @@
+# roles/nomad/tasks/configure_server.yml
+# Nomad Server node configuration
+
+- name: Initialise Nomad server address list
+  ansible.builtin.set_fact:
+    nomad_server_list: []
+  when: nomad_server_list is not defined
+  tags: [nomad-server-config]
+
+- name: Build Nomad server address list
+  ansible.builtin.set_fact:
+    nomad_server_list: "{{ (nomad_server_list | default([])) + [ hostvars[item].get('ansible_default_ipv4', {}).get('address', hostvars[item].get('ansible_host', item)) ] }}"
+  loop: "{{ groups['NOMAD_SERVER'] | default([]) }}"
+  tags: [nomad-server-config]
+
+- name: Deduplicate Nomad server address list
+  ansible.builtin.set_fact:
+    nomad_server_list: "{{ nomad_server_list | default([]) | unique }}"
+  tags: [nomad-server-config]
+
+- name: Generate Nomad server configuration
+  ansible.builtin.template:
+    src: nomad_server_config.hcl.j2
+    dest: "{{ nomad_config_dir }}/nomad.hcl"
+    owner: "{{ nomad_user }}"
+    group: "{{ nomad_group }}"
+    mode: '0640'
+  notify: restart nomad
+  tags: [nomad-server-config]
+
+- name: Generate Nomad systemd service file for server
+  ansible.builtin.template:
+    src: nomad.service.j2
+    dest: /etc/systemd/system/nomad.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - reload systemd daemon
+    - restart nomad
+  tags: [nomad-server-service]
+
+- name: Create additional Nomad directories for server
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ nomad_user }}"
+    group: "{{ nomad_group }}"
+    mode: '0755'
+  loop:
+    - "{{ nomad_data_dir }}/server"
+    - "/var/log/nomad"
+  tags: [nomad-server-directories]
+
+- name: Ensure Nomad log file exists with correct ownership (server)
+  ansible.builtin.file:
+    path: /var/log/nomad/nomad.log
+    state: touch
+    owner: "{{ nomad_user }}"
+    group: "{{ nomad_group }}"
+    mode: '0644'
+  tags: [nomad-server-directories]
+  notify: restart nomad
+
+- name: Collect Nomad data directories
+  ansible.builtin.find:
+    paths: "{{ nomad_data_dir }}"
+    file_type: directory
+    recurse: yes
+    use_regex: true
+    depth: "{{ nomad_permissions_scan_depth }}"
+    excludes: "{{ nomad_permissions_excludes }}"
+  register: nomad_server_data_dir_scan
+  tags: [nomad-server-permissions]
+
+- name: Ensure Nomad data directory ownership is correct
+  ansible.builtin.file:
+    path: "{{ item }}"
+    owner: "{{ nomad_user }}"
+    group: "{{ nomad_group }}"
+  loop: "{{ ([nomad_data_dir] + (nomad_server_data_dir_scan.files | map(attribute='path') | list)) | unique }}"
+  loop_control:
+    label: "{{ item }}"
+  tags: [nomad-server-permissions]

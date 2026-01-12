@@ -1,0 +1,19 @@
+# roles/envoy/vars/main.yml
+# High priority variables, these variables should normally not be overridden
+# Contains computed variables and fixed configurations used by role internal logic
+
+# ========================================
+# Envoy download URL (dynamically calculated based on version and platform)
+# ========================================
+envoy_architecture_map:
+  x86_64: "x86_64"
+  aarch64: "aarch64"
+  arm64: "aarch64"
+
+envoy_platform_map:
+  RedHat: "linux"
+  CentOS: "linux"
+  Debian: "linux"
+  Ubuntu: "linux"
+
+envoy_download_url: "https://github.com/envoyproxy/envoy/releases/download/v{{ envoy_version }}/envoy-{{ envoy_version }}-{{ envoy_platform_map[ansible_os_family] | default('linux') }}-{{ envoy_architecture_map[ansible_architecture] | default('x86_64') }}"

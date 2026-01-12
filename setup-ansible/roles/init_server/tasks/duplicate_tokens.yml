@@ -1,0 +1,149 @@
+# Duplicate Consul & Nomad tokens for management use
+---
+- name: "Fetch Consul bootstrap token accessor"
+  uri:
+    url: "http://{{ ansible_default_ipv4.address }}:8500/v1/acl/token/self"
+    method: GET
+    headers:
+      X-Consul-Token: "{{ consul_bootstrap_token }}"
+    status_code: [200]
+  register: consul_token_self
+  when:
+    - inventory_hostname == consul_primary_host
+    - consul_bootstrap_token | default('') | length > 0
+  no_log: true
+
+- name: "Ensure Consul accessor information is available"
+  fail:
+    msg: "Unable to retrieve Bootstrap Token AccessorID via Consul ACL API"
+  when:
+    - inventory_hostname == consul_primary_host
+    - consul_bootstrap_token | default('') | length > 0
+    - consul_token_self is defined
+    - consul_token_self.json is defined
+    - consul_token_self.json.AccessorID is not defined
+
+- name: "Clone Consul bootstrap token"
+  uri:
+    url: "http://{{ ansible_default_ipv4.address }}:8500/v1/acl/token/{{ consul_token_self.json.AccessorID }}/clone"
+    method: PUT
+    headers:
+      X-Consul-Token: "{{ consul_bootstrap_token }}"
+    body_format: json
+    body:
+      Description: "init_server duplicated management token for {{ target_env }}"
+    status_code: [200]
+  register: consul_token_clone
+  when:
+    - inventory_hostname == consul_primary_host
+    - consul_token_self is defined
+    - consul_token_self.json is defined
+    - consul_token_self.json.AccessorID is defined
+  no_log: true
+
+- name: "Set duplicated Consul token facts"
+  set_fact:
+    consul_bootstrap_token: "{{ consul_token_clone.json.SecretID }}"
+  when:
+    - inventory_hostname == consul_primary_host
+    - consul_token_clone is defined
+    - consul_token_clone.json is defined
+    - consul_token_clone.json.SecretID is defined
+  no_log: true
+
+- name: "Update Consul ACL bootstrap status file"
+  copy:
+    content: |
+      # Consul ACL Bootstrap duplicated at {{ ansible_date_time.iso8601 }}
+      # Bootstrap Token: {{ consul_bootstrap_token }}
+      CONSUL_ACL_BOOTSTRAP_COMPLETED=true
+    dest: "{{ consul_acl_check_file }}"
+    mode: '0600'
+  when:
+    - inventory_hostname == consul_primary_host
+    - consul_bootstrap_token | default('') | length > 0
+  no_log: true
+
+- name: "Display Consul token duplication result"
+  debug:
+    msg: "Consul management token created, length {{ consul_bootstrap_token | length }} characters"
+  when:
+    - inventory_hostname == consul_primary_host
+    - consul_bootstrap_token | default('') | length > 0
+
+- name: "Validate Consul management token creation"
+  assert:
+    that:
+      - consul_bootstrap_token | default('') | length > 0
+    fail_msg: "Consul management token creation failed. Please check ACL permissions or API response."
+  when:
+    - inventory_hostname == consul_primary_host
+    - consul_bootstrap_token | default('') | length > 0
+
+- name: "Distribute Consul management token to all nodes"
+  set_fact:
+    consul_bootstrap_token: "{{ hostvars[consul_primary_host]['consul_bootstrap_token'] | default('') }}"
+  when: inventory_hostname != consul_primary_host
+  no_log: true
+
+- name: "Create Nomad management token"
+  uri:
+    url: "http://{{ ansible_default_ipv4.address }}:4646/v1/acl/token"
+    method: POST
+    headers:
+      X-Nomad-Token: "{{ nomad_bootstrap_token }}"
+    body_format: json
+    body:
+      Name: "init_server management token ({{ target_env }})"
+      Type: "management"
+    status_code: [200]
+  register: nomad_management_create
+  when:
+    - inventory_hostname == nomad_primary_host
+    - nomad_bootstrap_token | default('') | length > 0
+  no_log: true
+
+- name: "Set duplicated Nomad token facts"
+  set_fact:
+    nomad_bootstrap_token: "{{ nomad_management_create.json.SecretID }}"
+  when:
+    - inventory_hostname == nomad_primary_host
+    - nomad_management_create is defined
+    - nomad_management_create.json is defined
+    - nomad_management_create.json.SecretID is defined
+  no_log: true
+
+- name: "Validate Nomad management token creation"
+  assert:
+    that:
+      - nomad_bootstrap_token | default('') | length > 0
+    fail_msg: "Nomad management token creation failed. Please check ACL permissions or API response."
+  when:
+    - inventory_hostname == nomad_primary_host
+    - nomad_bootstrap_token | default('') | length > 0
+
+- name: "Update Nomad ACL bootstrap status file"
+  copy:
+    content: |
+      # Nomad ACL Bootstrap duplicated at {{ ansible_date_time.iso8601 }}
+      # Bootstrap Token: {{ nomad_bootstrap_token }}
+      NOMAD_ACL_BOOTSTRAP_COMPLETED=true
+    dest: "{{ nomad_acl_check_file }}"
+    mode: '0600'
+  when:
+    - inventory_hostname == nomad_primary_host
+    - nomad_bootstrap_token | default('') | length > 0
+  no_log: true
+
+- name: "Display Nomad token creation result"
+  debug:
+    msg: "Nomad management token created, length {{ nomad_bootstrap_token | length }} characters"
+  when:
+    - inventory_hostname == nomad_primary_host
+    - nomad_bootstrap_token | default('') | length > 0
+
+- name: "Distribute Nomad management token to all nodes"
+  set_fact:
+    nomad_bootstrap_token: "{{ hostvars[nomad_primary_host]['nomad_bootstrap_token'] | default('') }}"
+  when: inventory_hostname != nomad_primary_host
+  no_log: true

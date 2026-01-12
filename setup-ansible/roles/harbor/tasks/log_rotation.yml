@@ -1,0 +1,121 @@
+# Configure Harbor log rotation schedule
+---
+- name: Set Harbor API basics (Log rotation)
+  set_fact:
+    harbor_api_scheme: "{{ 'https' if harbor_enable_https | default(false) else 'http' }}"
+    harbor_api_port: "{{ harbor_https_port if harbor_enable_https | default(false) else harbor_http_port }}"
+
+- name: Compute Harbor API base URL (Log rotation)
+  set_fact:
+    harbor_api_base_url: "{{ harbor_api_scheme }}://{{ harbor_hostname }}:{{ harbor_api_port }}"
+
+- name: Wait for Harbor API readiness (Log rotation)
+  uri:
+    url: "{{ harbor_api_base_url }}/api/v2.0/health"
+    method: GET
+    status_code: 200
+    validate_certs: "{{ harbor_api_validate_certs | bool }}"
+    user: "admin"
+    password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+  register: harbor_log_rotation_health_response
+  until: harbor_log_rotation_health_response.status == 200
+  retries: 10
+  delay: 6
+  ignore_errors: false
+
+- name: Fetch Harbor log rotation schedule
+  uri:
+    url: "{{ harbor_api_base_url }}/api/v2.0/system/purgeaudit/schedule"
+    method: GET
+    status_code:
+      - 200
+      - 404
+    validate_certs: "{{ harbor_api_validate_certs | bool }}"
+    user: "admin"
+    password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+  register: harbor_log_rotation_current_schedule
+  changed_when: false
+
+- name: Normalize existing log rotation configuration
+  set_fact:
+    harbor_log_rotation_current_config:
+      schedule: "{{ harbor_log_rotation_current_schedule.json.schedule | default({}) }}"
+      parameters: "{{ harbor_log_rotation_current_schedule.json.parameters | default({}) }}"
+  when: harbor_log_rotation_current_schedule.status == 200
+
+- name: Initialize empty log rotation configuration
+  set_fact:
+    harbor_log_rotation_current_config:
+      schedule: {}
+      parameters: {}
+  when: harbor_log_rotation_current_config is not defined
+
+- name: Validate Harbor log rotation cron setting
+  assert:
+    that:
+      - harbor_log_rotation_schedule_cron | default('') | length > 0
+    fail_msg: "harbor_log_rotation_schedule_cron must be set to a valid cron expression."
+
+- name: Build log rotation target configuration
+  set_fact:
+    harbor_log_rotation_expected_schedule: >-
+      {{
+        {
+          'type': 'Custom',
+          'cron': harbor_log_rotation_schedule_cron | trim
+        }
+      }}
+    harbor_log_rotation_expected_parameters: >-
+      {{
+        {
+          'audit_retention_hour': harbor_log_rotation_retention_hours | int,
+          'include_event_types': (harbor_log_rotation_event_types | join(',')),
+          'dry_run': harbor_log_rotation_dry_run | bool
+        }
+      }}
+
+- name: Check if log rotation schedule requires update
+  set_fact:
+    harbor_log_rotation_update_required: >-
+      {{
+        (harbor_log_rotation_current_config.schedule | default({})) != harbor_log_rotation_expected_schedule
+        or (harbor_log_rotation_current_config.parameters | default({})) != harbor_log_rotation_expected_parameters
+      }}
+
+- name: Normalize log rotation schedule payloads
+  set_fact:
+    harbor_log_rotation_current_schedule_clean: "{{ (harbor_log_rotation_current_config.schedule | default({})) | dict2items | rejectattr('value', 'equalto', '') | rejectattr('value', 'equalto', none) | list | items2dict }}"
+    harbor_log_rotation_expected_schedule_clean: "{{ harbor_log_rotation_expected_schedule | dict2items | rejectattr('value', 'equalto', '') | rejectattr('value', 'equalto', none) | list | items2dict }}"
+    harbor_log_rotation_current_parameters_clean: "{{ (harbor_log_rotation_current_config.parameters | default({})) | dict2items | rejectattr('value', 'equalto', '') | rejectattr('value', 'equalto', none) | list | items2dict }}"
+    harbor_log_rotation_expected_parameters_clean: "{{ harbor_log_rotation_expected_parameters | dict2items | rejectattr('value', 'equalto', '') | rejectattr('value', 'equalto', none) | list | items2dict }}"
+  when: harbor_log_rotation_update_required | bool
+
+- name: Recalculate log rotation update flag with normalized data
+  set_fact:
+    harbor_log_rotation_update_required: >-
+      {{
+        (harbor_log_rotation_current_schedule_clean | default({})) != harbor_log_rotation_expected_schedule_clean
+        or (harbor_log_rotation_current_parameters_clean | default({})) != harbor_log_rotation_expected_parameters_clean
+      }}
+  when: harbor_log_rotation_update_required | bool
+
+- name: Apply Harbor log rotation schedule
+  uri:
+    url: "{{ harbor_api_base_url }}/api/v2.0/system/purgeaudit/schedule"
+    method: PUT
+    status_code:
+      - 200
+      - 201
+      - 204
+    body_format: json
+    body:
+      schedule: "{{ harbor_log_rotation_expected_schedule }}"
+      parameters: "{{ harbor_log_rotation_expected_parameters }}"
+    validate_certs: "{{ harbor_api_validate_certs | bool }}"
+    user: "admin"
+    password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+  register: harbor_log_rotation_schedule_update
+  when: harbor_log_rotation_update_required | bool

@@ -1,0 +1,97 @@
+# {{ ansible_managed }}
+# Nomad Server Configuration
+
+datacenter = "{{ nomad_datacenter }}"
+data_dir   = "{{ nomad_data_dir }}"
+log_level  = "{{ nomad_log_level }}"
+enable_syslog = false
+log_file = "/var/log/nomad/nomad.log"
+log_rotate_bytes = 1073741824
+log_rotate_duration = "24h"
+log_rotate_max_files = 10
+region     = "{{ nomad_region }}"
+
+bind_addr = "{{ nomad_bind_address }}"
+
+# Server configuration
+server {
+  enabled          = {{ nomad_server_enabled | lower }}
+  bootstrap_expect = {{ nomad_server_bootstrap_expect }}
+  
+  # Server RPC configuration
+  server_join {
+    retry_join = [{% for server in nomad_server_list %}"{{ server }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+    retry_max  = 3
+    retry_interval = "15s"
+  }
+  default_scheduler_config {
+    preemption_config {
+      batch_scheduler_enabled    = true
+      system_scheduler_enabled   = true
+      service_scheduler_enabled  = true
+      sysbatch_scheduler_enabled = true
+    }
+  }
+{% if nomad_server_encrypt != "" %}
+  encrypt = "{{ nomad_server_encrypt }}"
+{% endif %}
+}
+
+# Client configuration (disabled on server nodes)
+client {
+  enabled = false
+}
+
+# Consul integration (Server specific)
+consul {
+  address             = "{{ nomad_consul_address }}"
+  grpc_address        = "{{ nomad_consul_grpc_address }}"
+  server_service_name = "{{ nomad_consul_server_service_name }}"
+  auto_advertise      = {{ nomad_consul_auto_advertise | lower }}
+  # Setup Consul Token Flag (Please do not remove this comment)
+{% if nomad_consul_token is defined and nomad_consul_token != "" %}
+  token               = "{{ nomad_consul_token }}"
+{% endif %}
+  
+  server_auto_join = true
+  
+{% if nomad_consul_tags | length > 0 %}
+  tags = [{% for tag in nomad_consul_tags %}"{{ tag }}"{% if not loop.last %}, {% endif %}{% endfor %}]
+{% endif %}
+  
+  service_identity {
+    aud = ["consul.io"]
+    ttl = "1h"
+  }
+
+  task_identity {
+    aud = ["consul.io"]
+    ttl = "1h"
+  }
+}
+
+# Networking
+ports {
+  http = {{ nomad_http_port }}
+  rpc  = {{ nomad_rpc_port }}
+  serf = {{ nomad_serf_port }}
+}
+
+# ACL configuration (if needed)
+acl {
+  enabled = true
+}
+
+# UI configuration
+ui {
+  enabled = true
+}
+
+# Telemetry configuration
+telemetry {
+  collection_interval = "1s"
+  disable_hostname = true
+  prometheus_metrics = true
+  publish_allocation_metrics = true
+  publish_node_metrics = true
+}

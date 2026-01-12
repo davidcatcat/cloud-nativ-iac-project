@@ -1,0 +1,43 @@
+# Token synchronization playbook for Consul/Nomad client nodes
+- name: "Synchronize Consul/Nomad tokens on client nodes"
+  hosts: CONSUL_CLIENT:NOMAD_CLIENT
+  become: yes
+  gather_facts: yes
+
+  vars_prompt:
+    - name: "aws_access_key_id"
+      prompt: "Enter AWS Access Key ID"
+      private: yes
+
+    - name: "aws_secret_access_key"
+      prompt: "Enter AWS Secret Access Key"
+      private: yes
+
+  vars:
+    consul_node_type: agent
+    nomad_node_type: client
+
+  pre_tasks:
+    - name: "Validate AWS credentials"
+      fail:
+        msg: "AWS credential is missing: {{ item }}"
+      when: vars[item] is not defined or vars[item] == ""
+      loop:
+        - aws_access_key_id
+        - aws_secret_access_key
+      delegate_to: localhost
+      run_once: true
+
+    - name: "Display execution context"
+      debug:
+        msg:
+          - "=== Token synchronization (client nodes) ==="
+          - "Target environment: {{ target_env | default('dev') }}"
+          - "AWS region: {{ aws_region }}"
+          - "Secret name: {{ cloud_native_secret_name | default('auto-generated') }}"
+          - "Consul node type: {{ consul_node_type | default('undefined') }}"
+          - "Nomad node type: {{ nomad_node_type | default('undefined') }}"
+          - "=========================================="
+
+  roles:
+    - role: token_sync

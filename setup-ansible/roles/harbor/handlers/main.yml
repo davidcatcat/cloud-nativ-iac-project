@@ -1,0 +1,39 @@
+# Harbor role handlers
+---
+- name: restart docker service
+  listen: restart docker
+  systemd:
+    name: docker
+    state: restarted
+    daemon_reload: yes
+
+- name: wait for docker socket
+  listen: restart docker
+  wait_for:
+    path: /var/run/docker.sock
+    state: started
+    timeout: 30
+
+- name: check harbor compose definition
+  listen: restart docker
+  stat:
+    path: "{{ harbor_home }}/docker-compose.yml"
+  register: harbor_compose_definition
+
+- name: relaunch harbor stack
+  listen: restart docker
+  command: docker compose -f docker-compose.yml up -d
+  args:
+    chdir: "{{ harbor_home }}"
+  when: harbor_compose_definition.stat.exists
+
+- name: stop harbor
+  shell: docker-compose down
+  args:
+    chdir: "{{ harbor_home }}"
+  ignore_errors: yes
+
+- name: start harbor
+  shell: docker-compose up -d
+  args:
+    chdir: "{{ harbor_home }}"

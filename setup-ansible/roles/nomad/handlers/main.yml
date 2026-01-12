@@ -1,0 +1,20 @@
+# roles/nomad/handlers/main.yml
+# Nomad service handlers
+
+- name: reload systemd daemon
+  ansible.builtin.systemd:
+    daemon_reload: yes
+
+- name: restart nomad
+  ansible.builtin.systemd:
+    name: nomad
+    state: restarted
+  listen: "restart nomad"
+
+- name: restart docker
+  ansible.builtin.systemd:
+    name: docker
+    state: restarted
+  register: docker_restart_result
+  failed_when: false
+  changed_when: docker_restart_result is succeeded

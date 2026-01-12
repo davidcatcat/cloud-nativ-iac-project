@@ -1,0 +1,11 @@
+# consul_server.yml
+# Consul Server 叢集部署 Playbook
+
+- name: Deploy and Configure Consul Server Cluster
+  hosts: CONSUL_SERVER
+  gather_facts: yes
+  become: yes
+  roles:
+    - role: consul
+      consul_node_type: server
+      tags: [consul, consul-server, core-infra]

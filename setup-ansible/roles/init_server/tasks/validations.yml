@@ -1,0 +1,30 @@
+# Init server prerequisite validations
+---
+- name: Validate Consul service is running
+  ansible.builtin.systemd:
+    name: consul
+    state: started
+  check_mode: yes
+  changed_when: false
+  when:
+    - (consul_node_type | default('')) == "server"
+
+- name: Validate Nomad service is running
+  ansible.builtin.systemd:
+    name: nomad
+    state: started
+  check_mode: yes
+  changed_when: false
+  when:
+    - (nomad_node_type | default('')) == "server"
+
+- name: Ensure only the primary server performs ACL bootstrap
+  ansible.builtin.fail:
+    msg: "ACL bootstrap should only run on the first Consul/Nomad server node"
+  vars:
+    consul_primary: "{{ (ansible_play_hosts | default([]) | first) | default((groups['CONSUL_SERVER'] | default([])) | first, true) | default(inventory_hostname, true) }}"
+    nomad_primary: "{{ (ansible_play_hosts | default([]) | first) | default((groups['NOMAD_SERVER'] | default([])) | first, true) | default(inventory_hostname, true) }}"
+  when:
+    - (consul_node_type | default('')) == "server" or (nomad_node_type | default('')) == "server"
+    - groups['CONSUL_SERVER'] | default([]) | length > 0 or groups['NOMAD_SERVER'] | default([]) | length > 0
+    - inventory_hostname not in [consul_primary, nomad_primary]

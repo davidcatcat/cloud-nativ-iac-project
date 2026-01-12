@@ -1,0 +1,256 @@
+pipeline {
+    agent any
+
+    environment {
+        ANSIBLE_CONFIG     = "${env.WORKSPACE}/setup-ansible/ansible.cfg"
+        ANSIBLE_LOCAL_TEMP = "${env.WORKSPACE}/.ansible/tmp"
+        INVENTORY_FILE     = "${env.WORKSPACE}/tmp/minio_inventory.ini"
+        PATH               = "/var/lib/jenkins/tools/hudson.tasks.Maven_MavenInstallation/Default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    }
+
+    options {
+        timestamps()
+        buildDiscarder(logRotator(numToKeepStr: '3'))
+    }
+
+    parameters {
+        string(name: 'ENVIRONMENT', defaultValue: 'dev', description: '部署環境代號 (對應 group_vars 與 target_env)')
+        string(name: 'SOURCE_PROJECT', defaultValue: 'DEV - Cloud Native Script Build', description: '來源 Jenkins 專案名稱 (例：DEV - Cloud Native Script Build)')
+        string(name: 'SOURCE_BUILD', defaultValue: '', description: "來源 Build 編號，留空時使用 lastSuccessfulBuild；可輸入如 '\$BUILD_NUMBER'")
+        string(name: 'SOURCE_ARTIFACT_FILTER', defaultValue: '*', description: '要拷貝的檔案 (Ant pattern，預設全量)')
+        string(name: 'SOURCE_ZIP_NAME', defaultValue: 'cloud-native.zip', description: '拷貝後需解壓縮的檔案名稱 (留空則略過解壓)')
+        credentials(name: 'SSH_KEY_CREDENTIAL', defaultValue: '', description: '存取目標主機的 SSH Private Key 憑證')
+        string(name: 'AWS_ACCESS_KEY_ID', defaultValue: '', description: 'MinIO 部署需要的 AWS Access Key Id（必填）')
+        password(name: 'AWS_SECRET_ACCESS_KEY', defaultValue: '', description: 'MinIO 部署需要的 AWS Secret Access Key（必填）')
+        text(name: 'MINIO_HOSTS_JSON', defaultValue: '''[
+  {
+    "name": "TCG-DEV-MINIO01",
+    "address": "10.80.0.75",
+    "vars": {
+      "ansible_user": "root"
+    },
+    "groups": ["MINIO_CLUSTER"]
+  },
+  {
+    "name": "TCG-DEV-MINIO02",
+    "address": "10.80.0.76",
+    "vars": {
+      "ansible_user": "root"
+    },
+    "groups": ["MINIO_CLUSTER"]
+  }
+]''', description: 'MinIO 節點清單 (JSON，請參考 dev.ini 結構)')
+        text(name: 'GROUP_VARS_YAML', defaultValue: '''
+aws_region: "ap-southeast-1"
+minio_root_user: "minioadmin"
+minio_root_password: "minioadmin1234"
+minio_data_dir: "/data/minio"
+
+''', description: 'group_vars/<ENV>.yml 內容 (YAML)')
+
+
+    }
+
+    stages {
+
+        stage('Clean Workspace') {
+            steps {
+                cleanWs deleteDirs: true
+            }
+        }
+
+        stage('Fetch Upstream Artifacts') {
+            steps {
+                script {
+                    String project = params.SOURCE_PROJECT?.trim()
+                    if (!project) {
+                        error 'SOURCE_PROJECT 不可為空'
+                    }
+
+                    String filter = params.SOURCE_ARTIFACT_FILTER?.trim() ?: '*'
+                    def selector = params.SOURCE_BUILD?.trim() ?
+                        specific(params.SOURCE_BUILD.trim()) :
+                        lastSuccessful()
+
+                    copyArtifacts filter: filter,
+                                  fingerprintArtifacts: true,
+                                  projectName: project,
+                                  selector: selector
+                }
+            }
+        }
+
+        stage('Extract Source Archive') {
+            steps {
+                script {
+                    String zipName = params.SOURCE_ZIP_NAME?.trim()
+                    if (!zipName) {
+                        error 'SOURCE_ZIP_NAME 不可為空'
+                    }
+                    if (!fileExists(zipName)) {
+                        error "找不到壓縮檔 ${zipName}"
+                    }
+                    sh label: "解壓縮 ${zipName}", script: """
+                        unzip -oq '${zipName}'
+                    """
+                }
+            }
+        }
+
+        stage('Setup Workspace') {
+            steps {
+                script {
+                    sh label: '建立暫存目錄', script: '''
+                        mkdir -p "${ANSIBLE_LOCAL_TEMP}"
+                        mkdir -p "$(dirname "${INVENTORY_FILE}")"
+                    '''
+                }
+            }
+        }
+
+        stage('Update Group Vars') {
+            steps {
+                script {
+                    def envSlug = params.ENVIRONMENT?.trim()?.toLowerCase()
+                    if (!envSlug) {
+                        error 'ENVIRONMENT 不可為空'
+                    }
+                    def yamlContent = params.GROUP_VARS_YAML ?: ''
+                    if (!yamlContent.trim()) {
+                        error 'GROUP_VARS_YAML 不可為空'
+                    }
+                    def yamlPath = "${env.WORKSPACE}/tmp/group_vars_${envSlug}.yml"
+                    def scriptsDir = [
+                        'jenkins/scripts',
+                        'cloud-native/jenkins/scripts'
+                    ].find { fileExists("${it}/update_group_vars.py") }
+                    if (!scriptsDir) {
+                        error '找不到 update_group_vars.py，請確認制品中包含 jenkins/scripts'
+                    }
+                    writeFile file: yamlPath, text: yamlContent.endsWith("\n") ? yamlContent : yamlContent + "\n"
+
+                    sh label: '覆寫 group_vars', script: """
+                        python3 "${scriptsDir}/update_group_vars.py" \\
+                          --env '${envSlug}' \\
+                          --content-file '${yamlPath}'
+                    """.stripIndent().trim()
+                }
+            }
+        }
+
+        stage('Prepare Inventory JSON') {
+            steps {
+                script {
+                    def envName = params.ENVIRONMENT?.trim()
+                    if (!envName) {
+                        error 'ENVIRONMENT 不可為空'
+                    }
+                    envName = envName.toLowerCase()
+                    def scriptsDir = [
+                        'jenkins/scripts',
+                        'cloud-native/jenkins/scripts'
+                    ].find { fileExists("${it}/build_inventory.py") }
+                    if (!scriptsDir) {
+                        error '找不到 build_inventory.py，請確認制品中包含 jenkins/scripts'
+                    }
+                    def hostsRaw = params.MINIO_HOSTS_JSON?.trim()
+                    if (!hostsRaw) {
+                        error 'MINIO_HOSTS_JSON 不可為空'
+                    }
+                    def jsonPath = "${env.WORKSPACE}/tmp/minio_hosts.json"
+                    writeFile file: jsonPath, text: hostsRaw.endsWith("\n") ? hostsRaw : hostsRaw + "\n"
+
+                    sh label: '產生 inventory', script: """
+                        python3 "${scriptsDir}/build_inventory.py" \\
+                          --json '${jsonPath}' \\
+                          --output '${env.INVENTORY_FILE}' \\
+                          --env '${envName}'
+                    """.stripIndent().trim()
+                }
+            }
+        }
+
+        stage('Ansible Syntax Check') {
+            steps {
+                script {
+                    if (!params.SSH_KEY_CREDENTIAL?.trim()) {
+                        error '請提供 SSH_KEY_CREDENTIAL 憑證'
+                    }
+                    def placeholderVarsFile = "${env.WORKSPACE}/tmp/aws_extra_vars_placeholder.json"
+                    def placeholderContent = groovy.json.JsonOutput.toJson([
+                        aws_access_key_id    : 'placeholder',
+                        aws_secret_access_key: 'placeholder'
+                    ])
+                    writeFile file: placeholderVarsFile, text: placeholderContent + "\n"
+                    try {
+                        withCredentials([sshUserPrivateKey(credentialsId: params.SSH_KEY_CREDENTIAL.trim(),
+                                                           keyFileVariable: 'SSH_KEY_FILE')]) {
+                            withEnv(["ANSIBLE_PRIVATE_KEY_FILE=${env.SSH_KEY_FILE}",
+                                     "ANSIBLE_SSH_ARGS=-o StrictHostKeyChecking=no"]) {
+                                sh label: 'Syntax Check minio_cluster.yml', script: """
+                                    ansible-playbook -i "${INVENTORY_FILE}" setup-ansible/minio_cluster.yml \\
+                                      --extra-vars "@${placeholderVarsFile}" --syntax-check
+                                """.stripIndent().trim()
+                            }
+                        }
+                    } finally {
+                        sh label: '清理 placeholder AWS extra vars', script: "rm -f '${placeholderVarsFile}'", returnStatus: true
+                    }
+                }
+            }
+        }
+
+        stage('Deploy MinIO Playbook') {
+            steps {
+                script {
+                    if (!params.SSH_KEY_CREDENTIAL?.trim()) {
+                        error '請提供 SSH_KEY_CREDENTIAL 憑證'
+                    }
+                    String awsKey = params.AWS_ACCESS_KEY_ID?.trim()
+                    String awsSecret = params.AWS_SECRET_ACCESS_KEY ? params.AWS_SECRET_ACCESS_KEY.getPlainText()?.trim() : ''
+                    if (!awsKey) {
+                        error 'AWS_ACCESS_KEY_ID 不可為空'
+                    }
+                    if (!awsSecret) {
+                        error 'AWS_SECRET_ACCESS_KEY 不可為空'
+                    }
+                    def awsExtraVarsFile = "${env.WORKSPACE}/tmp/aws_extra_vars.json"
+                    def awsExtraVarsContent = groovy.json.JsonOutput.toJson([
+                        aws_access_key_id    : awsKey,
+                        aws_secret_access_key: awsSecret
+                    ])
+                    writeFile file: awsExtraVarsFile, text: awsExtraVarsContent + "\n"
+                    try {
+                        withCredentials([sshUserPrivateKey(credentialsId: params.SSH_KEY_CREDENTIAL.trim(),
+                                                           keyFileVariable: 'SSH_KEY_FILE')]) {
+                            withEnv(["ANSIBLE_PRIVATE_KEY_FILE=${env.SSH_KEY_FILE}",
+                                     "ANSIBLE_SSH_ARGS=-o StrictHostKeyChecking=no"]) {
+                                sh label: '執行 minio_cluster.yml', script: """
+                                    #!/bin/bash
+                                    set -e
+                                    set +x
+                                    trap 'rm -f "${awsExtraVarsFile}"' EXIT
+                                    ansible-playbook -i "${INVENTORY_FILE}" setup-ansible/minio_cluster.yml \\
+                                        --extra-vars "@${awsExtraVarsFile}"
+                                """.stripIndent().trim()
+                            }
+                        }
+                    } finally {
+                        sh label: '清理 AWS extra vars 檔案', script: "rm -f '${awsExtraVarsFile}'", returnStatus: true
+                    }
+                }
+            }
+        }
+
+    }
+
+    post {
+        success {
+            archiveArtifacts artifacts: 'tmp/minio_inventory.ini', allowEmptyArchive: false
+            cleanWs deleteDirs: true
+        }
+        failure {
+            cleanWs deleteDirs: true
+        }
+    }
+}

@@ -1,0 +1,53 @@
+# roles/consul/tasks/configure_server.yml
+# Configure specific settings for Consul Server nodes.
+
+- name: Validate gathered network facts for Consul Server
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.default_ipv4 is defined
+      - ansible_facts.default_ipv4.address is defined
+    fail_msg: "default_ipv4 facts are missing; ensure gather_facts is enabled for the Consul server hosts."
+
+- name: Set essential facts for Consul Server configuration
+  ansible.builtin.set_fact:
+    consul_node_name_effective: "{{ consul_server_node_name | default(inventory_hostname) }}"
+    consul_data_dir_effective: "{{ consul_data_dir_base }}/server_{{ consul_server_node_name | default(inventory_hostname) }}"
+    consul_bind_addr_effective: "{{ consul_bind_address }}" # <--- Confirm that ansible_facts.default_ipv4.address is used here
+    consul_bootstrap_expect_effective: "{{ groups['CONSUL_SERVER'] | length }}"
+
+- name: Template Consul server main configuration file
+  ansible.builtin.template:
+    src: consul_config.json.j2
+    dest: "{{ consul_config_dir }}/consul_config.json"
+    owner: "{{ consul_user }}"
+    group: "{{ consul_group }}"
+    mode: '0640'
+
+    validate: "{{ consul_install_dir }}/consul validate -config-format=json %s"
+  notify: Restart consul service
+
+- name: Template Consul systemd service file for server node
+  ansible.builtin.template:
+    src: consul.service.j2
+    dest: /etc/systemd/system/consul.service
+    owner: root
+    group: root
+    mode: '0644'
+
+  notify: Reload systemd and restart consul
+  vars:
+    consul_exec_command: >-
+      {{ consul_install_dir }}/consul agent -server
+      -node={{ consul_node_name_effective }}
+      -data-dir={{ consul_data_dir_effective }}
+      -config-file={{ consul_config_dir }}/consul_config.json
+      -dns-port={{ consul_server_dns_port | default(8600) }}
+
+- name: Ensure Consul log file exists with correct ownership (server)
+  ansible.builtin.file:
+    path: /var/log/consul/consul.log
+    state: touch
+    owner: "{{ consul_user }}"
+    group: "{{ consul_group }}"
+    mode: '0644'
+  notify: Restart consul service

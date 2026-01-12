@@ -1,0 +1,14 @@
+[Unit]
+Description=Activate NetworkManager connection profile {{ network_manager_profile_id }} after boot
+ConditionPathExists={{ network_manager_connection_dir }}/{{ network_manager_profile_filename }}
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/nmcli connection reload
+ExecStart=/usr/bin/nmcli connection up {{ network_manager_profile_id }}
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

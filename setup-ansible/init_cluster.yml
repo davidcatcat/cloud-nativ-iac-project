@@ -1,0 +1,142 @@
+# Consul + Nomad Cluster Initialization Playbook
+---
+- name: "Initialize Consul + Nomad Cluster"
+  hosts: CONSUL_SERVER
+  become: yes
+  gather_facts: yes
+  
+  vars_prompt:
+    - name: "aws_access_key_id"
+      prompt: "Please input AWS Access Key ID"
+      private: yes
+
+    - name: "aws_secret_access_key"
+      prompt: "Please input AWS Secret Access Key"
+      private: yes
+
+
+
+  pre_tasks:
+    - name: "Set environment variables"
+      set_fact:
+        target_environment: "{{ target_env | default('dev') | string }}"
+
+    - name: "Check variable values (debug)"
+      debug:
+        msg:
+          - "Inventory target_env: '{{ target_env | default('undefined') }}'"
+          - "Target target_environment: '{{ target_environment }}'"
+          - "aws_access_key_id length: {{ aws_access_key_id | length if aws_access_key_id is defined else 'undefined' }}"
+
+    - name: "Validate environment parameters"
+      assert:
+        that:
+          - target_environment is defined
+          - target_environment in ['dev', 'sit','prod']
+          - aws_access_key_id is defined
+          - aws_access_key_id != ""
+          - aws_secret_access_key is defined  
+          - aws_secret_access_key != ""
+        fail_msg: "Invalid environment parameter or AWS credentials: target_environment='{{ target_environment | default('undefined') }}'"
+        success_msg: "Parameter validation passed: target_environment='{{ target_environment }}'"
+
+    - name: "Show execution information"
+      debug:
+        msg:
+          - "=== Cluster initialization started ==="
+          - "Target environment: {{ target_environment }}"
+          - "Executing host: {{ inventory_hostname }}"
+          - "===================="
+
+    - name: "Install community.aws collection"
+      command: ansible-galaxy collection install community.aws
+      args:
+        creates: "{{ ansible_env.HOME }}/.ansible/collections/ansible_collections/community/aws/plugins/modules/secretsmanager_secret.py"
+      delegate_to: localhost
+      run_once: true
+      become: no
+
+    - name: "Check host connectivity"
+      ping:
+
+    - name: "Check required service status"
+      systemd:
+        name: "{{ item }}"
+      register: service_status
+      loop:
+        - consul
+        - nomad
+      failed_when: false
+
+    - name: "Show service status"
+      debug:
+        msg: "{{ item.name }} service status: {{ item.status.ActiveState | default('unknown') }}"
+      loop: "{{ service_status.results }}"
+
+  roles:
+    - role: init_server
+      vars:
+        consul_node_type: server
+        nomad_node_type: server
+        environment: "{{ target_environment }}"
+        aws_access_key_id: "{{ aws_access_key_id }}"
+        aws_secret_access_key: "{{ aws_secret_access_key }}"
+        debug_mode: "{{ debug | default(false) }}"
+
+  post_tasks:
+    - name: "Final verification - Check Consul status"
+      uri:
+        url: "http://{{ ansible_default_ipv4.address }}:8500/v1/status/leader"
+        method: GET
+        status_code: 200
+      register: consul_leader_check
+      ignore_errors: true
+
+    - name: "Final verification - Check Nomad status"
+      uri:
+        url: "http://{{ ansible_default_ipv4.address }}:4646/v1/status/leader"
+        method: GET
+        status_code: 200
+      register: nomad_leader_check
+      ignore_errors: true
+
+    - name: "Final verification - Check Nomad namespaces"
+      uri:
+        url: "http://{{ ansible_default_ipv4.address }}:4646/v1/namespaces"
+        method: GET
+      register: namespaces_check
+      ignore_errors: true
+
+    - name: "Show final verification results"
+      debug:
+        msg:
+          - "=== Final verification results ==="
+          - "Consul Leader: {{ 'OK' if consul_leader_check is succeeded else 'ERROR' }}"
+          - "Nomad Leader: {{ 'OK' if nomad_leader_check is succeeded else 'ERROR' }}"
+          - "Nomad Namespaces: {{ namespaces_check.json | map(attribute='Name') | list if namespaces_check is succeeded else 'ERROR' }}"
+          - "==================="
+
+    - name: "Generate execution report"
+      template:
+        src: "roles/init_server/templates/init_report.j2"
+        dest: "./init_cluster_report_{{ target_environment }}_{{ ansible_date_time.epoch }}.txt"
+        mode: '0644'
+      delegate_to: localhost
+      become: no
+      vars:
+        environment: "{{ target_environment }}"
+        consul_status: "{{ 'OK' if consul_leader_check is succeeded else 'ERROR' }}"
+        nomad_status: "{{ 'OK' if nomad_leader_check is succeeded else 'ERROR' }}"
+        namespaces_status: "{{ namespaces_check.json | map(attribute='Name') | list if namespaces_check is succeeded else [] }}"
+
+  handlers:
+    - name: "Clear sensitive information"
+      set_fact:
+        aws_access_key_id: ""
+        aws_secret_access_key: ""
+        consul_bootstrap_token: ""
+        nomad_bootstrap_token: ""
+        consul_client_agent_token: ""
+        consul_client_default_token: ""
+        consul_server_agent_token: ""
+        consul_server_default_token: ""

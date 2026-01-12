@@ -1,0 +1,47 @@
+# roles/consul/tasks/configure_agent.yml
+# Configure specific settings for Consul Agent nodes.
+# Note: This playbook version has removed application deployment, so configure_agent may not be called directly,
+# unless you have other Playbooks or Plays that deploy Consul Agent on non-application hosts.
+# If your goal is only to deploy a Consul Server cluster, the tasks in this file may not execute.
+
+- name: Set essential facts for Consul Agent configuration
+  ansible.builtin.set_fact:
+    consul_node_name_effective: "{{ consul_agent_node_name | default(inventory_hostname + '-agent') }}"
+    consul_data_dir_effective: "{{ consul_data_dir_base }}/agent_{{ consul_agent_node_name | default(inventory_hostname + '-agent') }}"
+    consul_bind_addr_effective: "{{ consul_bind_address }}" # <--- Confirm that ansible_facts.default_ipv4.address is used here
+
+- name: Template Consul agent main configuration file
+  ansible.builtin.template:
+    src: consul_config.json.j2
+    dest: "{{ consul_config_dir }}/consul_config.json"
+    owner: "{{ consul_user }}"
+    group: "{{ consul_group }}"
+    mode: '0640'
+
+    validate: "{{ consul_install_dir }}/consul validate -config-format=json %s"
+  notify: Restart consul service
+
+
+- name: Template Consul systemd service file for agent node
+  ansible.builtin.template:
+    src: consul.service.j2
+    dest: /etc/systemd/system/consul.service
+    owner: root
+    group: root
+    mode: '0644'
+
+  notify: Reload systemd and restart consul
+  vars:
+    # consul agent startup command, removed parameters defined in config file
+    consul_exec_command: >-
+      {{ consul_install_dir }}/consul agent
+      -config-dir={{ consul_config_dir }}
+
+- name: Ensure Consul log file exists with correct ownership (agent)
+  ansible.builtin.file:
+    path: /var/log/consul/consul.log
+    state: touch
+    owner: "{{ consul_user }}"
+    group: "{{ consul_group }}"
+    mode: '0644'
+  notify: Restart consul service

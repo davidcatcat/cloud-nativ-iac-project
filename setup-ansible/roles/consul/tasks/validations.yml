@@ -1,0 +1,5 @@
+# Consul role prerequisite validations
+---
+- name: Gather installed package facts
+  ansible.builtin.package_facts:
+    manager: auto

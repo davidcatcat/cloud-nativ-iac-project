@@ -1,0 +1,94 @@
+---
+- name: Determine whether to manage dnsmasq for consul
+  ansible.builtin.set_fact:
+    dnsmasq_consul_should_manage: "{{ (dnsmasq_consul_manage | default(dnsmasq_consul_manage_default) | bool)
+                                      and ((ansible_facts.virtualization_type | default('')) != 'docker') }}"
+
+- name: Skip dnsmasq setup on containerized or unmanaged nodes
+  ansible.builtin.debug:
+    msg: "Skipping dnsmasq configuration because virtualization_type=docker or management disabled"
+  when: not (dnsmasq_consul_should_manage | bool)
+
+- name: Flush pending handlers before configuring dnsmasq
+  ansible.builtin.meta: flush_handlers
+  when:
+    - dnsmasq_consul_should_manage | bool
+    - dnsmasq_consul_flush_handlers | bool
+
+
+- name: Compose dnsmasq listen addresses
+  ansible.builtin.set_fact:
+    dnsmasq_consul_effective_addresses: "{{ (dnsmasq_consul_listen_addresses | default([]) | list) }}"
+  when: dnsmasq_consul_should_manage | bool
+
+- name: Ensure dnsmasq configuration directory exists
+  ansible.builtin.file:
+    path: "{{ dnsmasq_consul_config_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: dnsmasq_consul_should_manage | bool
+
+- name: Comment out default bind-interfaces in dnsmasq.conf
+  ansible.builtin.lineinfile:
+    path: /etc/dnsmasq.conf
+    regexp: '^\s*bind-interfaces'
+    line: '#bind-interfaces'
+    backup: false
+  when: dnsmasq_consul_should_manage | bool
+  notify: Restart dnsmasq service
+
+- name: Deploy dnsmasq consul upstream configuration
+  ansible.builtin.template:
+    src: consul-upstream.conf.j2
+    dest: "{{ dnsmasq_consul_config_dir }}/{{ dnsmasq_consul_upstream_filename }}"
+    owner: root
+    group: root
+    mode: '0644'
+  when: dnsmasq_consul_should_manage | bool
+  notify: Restart dnsmasq service
+
+- name: Deploy dnsmasq listen configuration snippet
+  ansible.builtin.template:
+    src: consul-listen.conf.j2
+    dest: "{{ dnsmasq_consul_config_dir }}/{{ dnsmasq_consul_listen_filename }}"
+    owner: root
+    group: root
+    mode: '0644'
+  when:
+    - dnsmasq_consul_should_manage | bool
+    - dnsmasq_consul_effective_addresses | default([]) | length > 0
+  notify: Restart dnsmasq service
+
+- name: Remove dnsmasq listen configuration when no addresses
+  ansible.builtin.file:
+    path: "{{ dnsmasq_consul_config_dir }}/{{ dnsmasq_consul_listen_filename }}"
+    state: absent
+  when:
+    - dnsmasq_consul_should_manage | bool
+    - dnsmasq_consul_effective_addresses | default([]) | length == 0
+  notify: Restart dnsmasq service
+
+- name: Check for dnsmasq systemd unit
+  ansible.builtin.stat:
+    path: "/usr/lib/systemd/system/{{ dnsmasq_consul_service_name }}.service"
+  register: dnsmasq_consul_unit
+  when: dnsmasq_consul_should_manage | bool
+
+- name: Enable and start dnsmasq service for consul
+  ansible.builtin.systemd:
+    name: "{{ dnsmasq_consul_service_name }}"
+    state: started
+    enabled: true
+  when:
+    - dnsmasq_consul_should_manage | bool
+    - dnsmasq_consul_unit.stat.exists
+
+- name: dnsmasq systemd unit missing, skipping enable/start
+  ansible.builtin.debug:
+    msg: "{{ dnsmasq_consul_service_name }} service unit not found, skipping enable/start"
+  when:
+    - dnsmasq_consul_should_manage | bool
+    - dnsmasq_consul_unit.stat is defined
+    - not dnsmasq_consul_unit.stat.exists

@@ -1,0 +1,62 @@
+---
+# Tasks for installing Envoy by downloading the binary from GitHub Releases
+
+- name: Install Envoy dependencies
+  ansible.builtin.yum:
+    name: "{{ envoy_packages }}"
+    state: present
+  when: ansible_os_family == "RedHat"
+  register: envoy_deps_install_result
+  retries: 3
+  delay: 10
+  until: envoy_deps_install_result is succeeded
+
+- name: Check current Envoy version
+  ansible.builtin.command: "{{ envoy_binary_path }} --version" # Will now check e.g. /usr/bin/envoy
+  register: envoy_current_version_output
+  changed_when: false
+  failed_when: false # Don't fail if Envoy is not yet installed
+  check_mode: false  # Force execution of this check, even in check mode
+
+- name: Extract installed Envoy version
+  ansible.builtin.set_fact:
+    envoy_installed_version: "{{ ( (envoy_current_version_output.stdout | default('')) | regex_search('envoy version: [^/]+/([0-9]+\\.[0-9]+\\.[0-9]+)/', '\\1') ) | default('') }}"
+
+- name: Debug version info
+  ansible.builtin.debug:
+    msg: "Desired Envoy version: {{ envoy_version }}, Installed Envoy version: {{ envoy_installed_version | default('Not found') }}"
+
+- name: Download and install Envoy binary
+  ansible.builtin.get_url:
+    url: "{{ envoy_download_url }}"
+    dest: "{{ envoy_binary_path }}"
+    mode: '0755'
+    owner: root
+    group: root
+    timeout: 60
+  when: envoy_installed_version != envoy_version
+  register: envoy_binary_download
+  retries: 3
+  delay: 10
+  until: envoy_binary_download is succeeded
+  notify: Validate envoy installation
+
+- name: Verify Envoy installation
+  ansible.builtin.command: "{{ envoy_binary_path }} --version"
+  register: envoy_final_version_output
+  changed_when: false
+  when: envoy_binary_download is changed
+
+- name: Display Envoy version
+  ansible.builtin.debug:
+    msg: "Envoy installed: {{ envoy_final_version_output.stdout | default('Version check skipped - no installation performed') }}"
+
+- name: Create symbolic link for Envoy in /usr/bin
+  ansible.builtin.file:
+    src: "{{ envoy_binary_path }}"
+    dest: /usr/bin/envoy
+    state: link
+    force: yes
+  when: 
+    - envoy_binary_path != "/usr/bin/envoy"
+    - envoy_binary_download is changed

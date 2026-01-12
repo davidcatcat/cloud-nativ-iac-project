@@ -1,0 +1,26 @@
+# consul_agent.yml
+# Consul Agent 和 Envoy 代理部署 Playbook
+
+- name: Deploy and Configure Consul Agent
+  hosts: CONSUL_CLIENT
+  gather_facts: yes
+  become: yes
+  roles:
+    - role: consul
+      consul_node_type: agent
+      tags: [consul, consul-agent, core-infra]
+
+  post_tasks:
+    - name: Configure NetworkManager profile for Consul DNS
+      ansible.builtin.include_role:
+        name: network_manager
+      tags: [consul, network-manager]
+
+    - name: Configure dnsmasq for consul agent
+      ansible.builtin.include_role:
+        name: dnsmasq_consul
+      vars:
+        dnsmasq_consul_flush_handlers: true
+        dnsmasq_consul_listen_addresses: ["127.0.0.1","{{ ansible_default_ipv4.address }}"]
+        dnsmasq_consul_listen_filename: 20-consul-agent-listen.conf
+      tags: [consul, dnsmasq]

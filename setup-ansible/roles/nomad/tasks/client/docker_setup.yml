@@ -1,0 +1,89 @@
+# Docker Setup for Nomad Client
+# Handles Docker installation and configuration for container workloads
+---
+- name: Check if Docker is already installed
+  ansible.builtin.command: which docker
+  register: docker_check
+  failed_when: false
+  changed_when: false
+  tags: [docker-check]
+
+- name: Remove conflicting Docker packages
+  ansible.builtin.dnf:
+    name:
+      - docker
+      - docker-client
+      - docker-client-latest
+      - docker-common
+      - docker-latest
+      - docker-latest-logrotate
+      - docker-logrotate
+      - docker-engine
+      - podman
+      - runc
+    state: absent
+  tags: [docker-install]
+
+- name: Install dnf-plugins-core
+  ansible.builtin.dnf:
+    name: dnf-plugins-core
+    state: present
+  tags: [docker-install]
+
+- name: Add Docker CE repository
+  ansible.builtin.command: >
+    dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
+  args:
+    creates: /etc/yum.repos.d/docker-ce.repo
+  tags: [docker-install]
+
+- name: Install Docker CE packages
+  ansible.builtin.dnf:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+    skip_broken: yes
+  tags: [docker-install]
+
+- name: Create Docker configuration directory
+  ansible.builtin.file:
+    path: /etc/docker
+    state: directory
+    mode: '0755'
+  tags: [docker-config]
+
+- name: Configure Docker daemon.json for registries
+  ansible.builtin.template:
+    src: docker_daemon.json.j2
+    dest: /etc/docker/daemon.json
+    mode: '0644'
+  notify: restart docker
+  tags: [docker-config]
+
+- name: Start and enable Docker service
+  ansible.builtin.systemd:
+    name: docker
+    state: started
+    enabled: yes
+    daemon_reload: yes
+  ignore_errors: true
+  tags: [docker-service]
+
+- name: Check if docker group exists
+  ansible.builtin.group:
+    name: docker
+    state: present
+  tags: [docker-permissions]
+
+- name: Add nomad user to docker group
+  ansible.builtin.user:
+    name: "{{ nomad_user }}"
+    groups: docker
+    append: yes
+  when: nomad_user != "root"
+  notify: restart nomad
+  tags: [docker-permissions]

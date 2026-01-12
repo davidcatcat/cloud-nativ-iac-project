@@ -1,0 +1,20 @@
+# Nomad role dependency validations
+---
+- name: Validate Consul service is available
+  ansible.builtin.wait_for:
+    host: "{{ nomad_consul_host | default('127.0.0.1') }}"
+    port: "{{ nomad_consul_port | default(8500) }}"
+    timeout: 30
+  when: nomad_consul_integration | default(true)
+
+- name: Validate Consul HTTP API is responding
+  ansible.builtin.uri:
+    url: "http://{{ nomad_consul_host | default('127.0.0.1') }}:{{ nomad_consul_port | default(8500) }}/v1/status/leader"
+    method: GET
+    status_code: 200
+  register: consul_api_check
+  retries: 5
+  delay: 5
+  until: consul_api_check.status == 200
+  changed_when: false
+  when: nomad_consul_integration | default(true)

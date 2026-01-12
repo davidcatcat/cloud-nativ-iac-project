@@ -1,0 +1,286 @@
+# roles/nomad/tasks/configure_client.yml
+# Nomad Client node configuration
+
+- name: Set client-specific variables
+  ansible.builtin.set_fact:
+    nomad_server_addresses: "{{ groups['NOMAD_SERVER'] | map('extract', hostvars, 'ansible_host') | map('regex_replace', '^(.*)$', '\\1:' + (nomad_rpc_port | string)) | list }}"
+  tags: [nomad-client-config]
+
+- name: Check if Docker is already installed
+  ansible.builtin.command: which docker
+  register: docker_check
+  failed_when: false
+  changed_when: false
+  tags: [nomad-client-docker-check]
+
+- name: Remove conflicting Docker packages
+  ansible.builtin.dnf:
+    name:
+      - docker
+      - docker-client
+      - docker-client-latest
+      - docker-common
+      - docker-latest
+      - docker-latest-logrotate
+      - docker-logrotate
+      - docker-engine
+    state: absent
+  when: docker_check.rc != 0
+  ignore_errors: true
+  tags: [nomad-client-docker-cleanup]
+
+- name: Install dnf-plugins-core
+  ansible.builtin.dnf:
+    name: dnf-plugins-core
+    state: present
+  when: docker_check.rc != 0
+  ignore_errors: true
+  tags: [nomad-client-docker-deps]
+
+- name: Add Docker CE repository
+  ansible.builtin.shell: |
+    dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
+  when: docker_check.rc != 0
+  ignore_errors: true
+  tags: [nomad-client-docker-repo]
+
+- name: Install Docker CE packages
+  ansible.builtin.dnf:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+  when: docker_check.rc != 0
+  ignore_errors: true
+  tags: [nomad-client-docker-install]
+
+- name: Create Docker configuration directory
+  ansible.builtin.file:
+    path: /etc/docker
+    state: directory
+    mode: '0755'
+  tags: [nomad-client-docker-config]
+
+- name: Configure Docker daemon.json for registries
+  ansible.builtin.template:
+    src: docker_daemon.json.j2
+    dest: /etc/docker/daemon.json
+    mode: '0644'
+    backup: yes
+  notify: restart docker
+  tags: [nomad-client-docker-config]
+
+- name: Start and enable Docker service
+  ansible.builtin.systemd:
+    name: docker
+    state: started
+    enabled: yes
+  when: docker_check.rc != 0
+  ignore_errors: true
+  tags: [nomad-client-docker-service]
+
+- name: Create CNI directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - /opt/cni/bin
+    - /opt/cni/config
+  ignore_errors: true
+  tags: [cni-setup]
+
+- name: Template default bridge CNI configuration
+  ansible.builtin.template:
+    src: cni_bridge.conflist.j2
+    dest: /opt/cni/config/nomad.conflist
+    mode: '0644'
+  notify: restart nomad
+  tags: [cni-setup]
+
+- name: Check if consul-cni plugin is already installed
+  ansible.builtin.stat:
+    path: /opt/cni/bin/consul-cni
+  register: consul_cni_check
+  tags: [consul-cni-check]
+
+# CNI Reference Plugins Installation (required for Nomad networking)
+- name: Set CNI plugin version
+  ansible.builtin.set_fact:
+    cni_plugin_version: "v1.6.2"
+  tags: [cni-install]
+
+- name: Determine system architecture for CNI plugins
+  ansible.builtin.set_fact:
+    cni_arch: "{{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}"
+  tags: [cni-install]
+
+- name: Check if CNI bridge plugin is already installed
+  ansible.builtin.stat:
+    path: "/opt/cni/bin/bridge"
+  register: cni_bridge_check
+  tags: [cni-install]
+
+- name: Download CNI reference plugins
+  ansible.builtin.get_url:
+    url: "https://github.com/containernetworking/plugins/releases/download/{{ cni_plugin_version }}/cni-plugins-linux-{{ cni_arch }}-{{ cni_plugin_version }}.tgz"
+    dest: "/tmp/cni-plugins.tgz"
+    mode: '0644'
+  when: not cni_bridge_check.stat.exists
+  tags: [cni-install]
+
+- name: Extract CNI reference plugins
+  ansible.builtin.unarchive:
+    src: "/tmp/cni-plugins.tgz"
+    dest: "/opt/cni/bin"
+    remote_src: yes
+    owner: root
+    group: root
+    mode: '0755'
+  when: not cni_bridge_check.stat.exists
+  tags: [cni-install]
+
+- name: Remove CNI plugins archive
+  ansible.builtin.file:
+    path: "/tmp/cni-plugins.tgz"
+    state: absent
+  when: not cni_bridge_check.stat.exists
+  tags: [cni-install]
+
+- name: Load required kernel modules for bridge networking
+  community.general.modprobe:
+    name: "{{ item }}"
+    state: present
+  loop:
+    - bridge
+    - br_netfilter
+  ignore_errors: true
+  tags: [cni-install]
+
+- name: Ensure bridge modules load on boot
+  ansible.builtin.lineinfile:
+    path: /etc/modules-load.d/bridge.conf
+    line: "{{ item }}"
+    create: yes
+  loop:
+    - bridge
+    - br_netfilter
+  tags: [cni-install]
+
+- name: Configure bridge networking sysctl parameters
+  ansible.builtin.sysctl:
+    name: "{{ item }}"
+    value: '1'
+    state: present
+    sysctl_file: "/etc/sysctl.d/bridge.conf"
+    reload: no
+  loop:
+    - net.bridge.bridge-nf-call-arptables
+    - net.bridge.bridge-nf-call-ip6tables
+    - net.bridge.bridge-nf-call-iptables
+  ignore_errors: true
+  tags: [cni-install]
+
+- name: Apply sysctl settings
+  ansible.builtin.command:
+    cmd: sysctl --system
+  ignore_errors: true
+  tags: [cni-install]
+
+- name: Download and install consul-cni plugin
+  ansible.builtin.unarchive:
+    src: "https://releases.hashicorp.com/consul-cni/1.8.0/consul-cni_1.8.0_linux_amd64.zip"
+    dest: /opt/cni/bin
+    remote_src: yes
+    creates: /opt/cni/bin/consul-cni
+  when: not consul_cni_check.stat.exists
+  ignore_errors: true
+  tags: [consul-cni-install]
+
+- name: Check if docker group exists
+  ansible.builtin.group:
+    name: docker
+    state: present
+  ignore_errors: true
+  tags: [nomad-client-docker-group]
+
+- name: Add nomad user to docker group
+  ansible.builtin.user:
+    name: "{{ nomad_user }}"
+    groups: docker
+    append: yes
+  ignore_errors: true
+  tags: [nomad-client-docker]
+
+
+- name: Generate Nomad client configuration
+  ansible.builtin.template:
+    src: nomad_client_config.hcl.j2
+    dest: "{{ nomad_config_dir }}/nomad.hcl"
+    owner: "{{ nomad_user }}"
+    group: "{{ nomad_group }}"
+    mode: '0640'
+  notify: restart nomad
+  tags: [nomad-client-config]
+
+- name: Generate Nomad systemd service file for client
+  ansible.builtin.template:
+    src: nomad.service.j2
+    dest: /etc/systemd/system/nomad.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - reload systemd daemon
+    - restart nomad
+  tags: [nomad-client-service]
+
+- name: Create additional Nomad directories for client
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ nomad_user }}"
+    group: "{{ nomad_group }}"
+    mode: '0755'
+  loop:
+    - "{{ nomad_data_dir }}/alloc"
+    - "{{ nomad_data_dir }}/client"
+    - "/opt/nomad/volumes"
+    - "/opt/nomad/volumes/shared"
+    - "/opt/nomad/volumes/minio"
+    - "/var/log/nomad"
+  tags: [nomad-client-directories]
+
+- name: Ensure Nomad log file exists with correct ownership (client)
+  ansible.builtin.file:
+    path: /var/log/nomad/nomad.log
+    state: touch
+    owner: "{{ nomad_user }}"
+    group: "{{ nomad_group }}"
+    mode: '0644'
+  tags: [nomad-client-directories]
+  notify: restart nomad
+
+- name: Collect Nomad data directories (excluding CSI mounts)
+  ansible.builtin.find:
+    paths: "{{ nomad_data_dir }}"
+    file_type: directory
+    recurse: yes
+    use_regex: true
+    depth: "{{ nomad_permissions_scan_depth }}"
+    excludes: "{{ nomad_permissions_excludes }}"
+  register: nomad_data_dir_scan
+  tags: [nomad-client-permissions]
+
+- name: Ensure Nomad data directory ownership is correct
+  ansible.builtin.file:
+    path: "{{ item }}"
+    owner: "{{ nomad_user }}"
+    group: "{{ nomad_group }}"
+  loop: "{{ ([nomad_data_dir] + (nomad_data_dir_scan.files | map(attribute='path') | list)) | unique }}"
+  loop_control:
+    label: "{{ item }}"
+  tags: [nomad-client-permissions]

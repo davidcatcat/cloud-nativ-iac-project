@@ -1,0 +1,25 @@
+# Default variables for dnsmasq_consul role
+---
+dnsmasq_consul_manage_default: true
+
+# Addresses dnsmasq should listen on by default
+# Can be overridden per play/inventory when invoking the role
+dnsmasq_consul_listen_addresses:
+  - 127.0.0.1
+
+# Whether to prefer bind-dynamic (true) or bind-interfaces (false)
+dnsmasq_consul_bind_dynamic: false
+
+# Docker bridge interface name to probe for additional address (empty disables detection)
+dnsmasq_consul_bridge_interface: docker0
+
+# Path settings
+dnsmasq_consul_config_dir: /etc/dnsmasq.d
+dnsmasq_consul_upstream_filename: 10-consul-upstream.conf
+dnsmasq_consul_listen_filename: 20-consul-listen.conf
+
+# Service control
+dnsmasq_consul_service_name: dnsmasq
+
+# Whether to flush handlers before configuring dnsmasq
+dnsmasq_consul_flush_handlers: false

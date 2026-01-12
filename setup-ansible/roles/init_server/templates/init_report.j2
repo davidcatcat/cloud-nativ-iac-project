@@ -1,0 +1,57 @@
+# Consul + Nomad cluster initialization report
+Generated time: {{ ansible_date_time.iso8601 }}
+Environment: {{ environment }}
+Execution host: {{ ansible_default_ipv4.address }}
+
+## Execution summary
+- ACL Bootstrap: {{ 'OK' if acl_bootstrap_completed else 'SKIP' }}
+- Consul configuration: {{ 'OK' if consul_configs_applied else 'SKIP' }}
+- Nomad Namespaces: {{ 'OK' if nomad_namespaces_created else 'SKIP' }}
+- AWS Secrets: {{ 'OK' if aws_secrets_uploaded else 'SKIP' }}
+
+## Service status
+- Consul Leader: {{ consul_status }}
+- Nomad Leader: {{ nomad_status }}
+- Nomad Namespaces: {{ namespaces_status | join(', ') if namespaces_status else 'None' }}
+
+## AWS Secrets Manager
+- Secret Name: {{ cloud_native_secret_name }}
+- AWS Region: {{ aws_region }}
+- Upload Status: {{ 'Success' if aws_secrets_uploaded else 'Skipped' }}
+
+## Generated Tokens
+{% if consul_bootstrap_token != "" %}
+- Consul Bootstrap Token: {{ consul_bootstrap_token[:8] }}...
+{% endif %}
+{% if consul_client_agent_token != "" %}
+- Consul Client Agent Token: {{ consul_client_agent_token[:8] }}...
+{% endif %}
+{% if consul_client_default_token != "" %}
+- Consul Client Default Token: {{ consul_client_default_token[:8] }}...
+{% endif %}
+{% if consul_server_agent_token != "" %}
+- Consul Server Agent Token: {{ consul_server_agent_token[:8] }}...
+{% endif %}
+{% if consul_server_default_token != "" %}
+- Consul Server Default Token: {{ consul_server_default_token[:8] }}...
+{% endif %}
+{% if nomad_bootstrap_token != "" %}
+- Nomad Bootstrap Token: {{ nomad_bootstrap_token[:8] }}...
+{% endif %}
+
+## External Service Configuration
+- MinIO and Harbor credentials are handled by their respective roles and uploaded to AWS Secrets Manager
+
+## Next Steps
+1. Verify all services are running properly
+2. Test service mesh connectivity
+3. Deploy applications to Nomad
+4. Set up monitoring and log collection
+
+## Important Notes
+- All sensitive information has been uploaded to AWS Secrets Manager
+- Please securely manage AWS credentials
+- Recommend regular token rotation
+- Enable TLS encryption in production environment
+
+Report Complete

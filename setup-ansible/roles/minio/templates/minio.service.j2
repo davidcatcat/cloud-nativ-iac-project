@@ -1,0 +1,44 @@
+[Unit]
+Description=MinIO Object Storage Server
+Documentation=https://min.io/docs/minio/linux/index.html
+Wants=network-online.target
+After=network-online.target
+AssertFileIsExecutable={{ minio_binary_path }}
+
+[Service]
+Type=simple
+User={{ minio_user }}
+Group={{ minio_group }}
+
+WorkingDirectory={{ minio_data_dir }}
+EnvironmentFile={{ minio_env_file }}
+
+# MinIO cluster startup command
+ExecStart={{ minio_binary_path }} server {{ minio_cluster_endpoints | join(' ') }} --address {{ minio_bind_address }}:{{ minio_api_port }} --console-address {{ minio_bind_address }}:{{ minio_console_port }}
+
+# Restart settings
+Restart=always
+RestartSec=30
+StartLimitInterval=0
+
+# Resource limits
+LimitNOFILE=65536
+LimitNPROC=65536
+
+# Security settings (disabled when running as root)
+{% if minio_user != "root" %}
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ReadWritePaths={{ minio_data_dir }}
+ReadWritePaths={{ minio_log_dir }}
+ReadWritePaths={{ minio_pid_dir }}
+{% endif %}
+
+# Standard output/error redirection
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=minio
+
+[Install]
+WantedBy=multi-user.target

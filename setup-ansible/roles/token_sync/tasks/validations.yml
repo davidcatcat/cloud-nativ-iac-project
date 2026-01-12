@@ -1,0 +1,40 @@
+# Token sync prerequisite validations
+---
+- name: Check for AWS CLI availability
+  ansible.builtin.command: which aws
+  register: aws_cli_check
+  changed_when: false
+  failed_when: false
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+- name: Install AWS CLI if missing
+  ansible.builtin.pip:
+    name: awscli
+    state: present
+  when:
+    - aws_cli_check.rc != 0
+    - (lookup('env', 'PIP_USER') | default('false')) | bool
+  delegate_to: localhost
+  become: false
+  run_once: true
+  ignore_errors: true
+
+- name: Validate Consul service is running
+  ansible.builtin.systemd:
+    name: consul
+    state: started
+  check_mode: yes
+  changed_when: false
+  when:
+    - (consul_node_type | default('')) in ["server", "agent"]
+
+- name: Validate Nomad service is running
+  ansible.builtin.systemd:
+    name: nomad
+    state: started
+  check_mode: yes
+  changed_when: false
+  when:
+    - (nomad_node_type | default('')) in ["server", "client"]

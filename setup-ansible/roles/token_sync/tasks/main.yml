@@ -1,0 +1,52 @@
+# Token Sync main tasks
+---
+- name: "Derive Secrets Manager Secret name when missing"
+  set_fact:
+    cloud_native_secret_name: >-
+      {% set env = target_env | default('dev') %}
+      {% set current = hostvars[inventory_hostname].get('cloud_native_secret_name', '') | default('') %}
+      {{ current if (current | string | length) > 0 else ('ard/token/cloud-native/' ~ env if env in ['dev', 'sit'] else 'ard/token/cloud-native') }}
+  when: cloud_native_secret_name is not defined or cloud_native_secret_name == ''
+
+- name: "Verify required parameters"
+  fail:
+    msg: "Required parameter not set: {{ item }}"
+  when: vars[item] is not defined or vars[item] == ""
+  loop:
+    - aws_region
+    - aws_access_key_id
+    - aws_secret_access_key
+    - cloud_native_secret_name
+
+- name: "Validate node type variables"
+  ansible.builtin.assert:
+    that:
+      - (consul_node_type | default('')) in ['', 'server', 'agent']
+      - (nomad_node_type | default('')) in ['', 'server', 'client']
+    fail_msg: >-
+      token_sync role expects consul_node_type (server/agent) and nomad_node_type (server/client) to be set in the playbook for each host.
+    quiet: yes
+
+- name: Include token sync prerequisite validations
+  ansible.builtin.include_tasks: validations.yml
+
+- name: "Fetch Tokens from AWS Secrets Manager"
+  include_tasks: fetch_tokens.yml
+
+- name: "Sync Consul Tokens"
+  include_tasks: sync_consul_tokens.yml
+  when: (consul_node_type | default('')) in ["server", "agent"]
+
+- name: "Sync Nomad Tokens"
+  include_tasks: sync_nomad_tokens.yml
+  when: (nomad_node_type | default('')) in ["server", "client"]
+
+- name: "Display sync results summary"
+  debug:
+    msg:
+      - "=== {{ inventory_hostname }} Token sync completed ==="
+      - "Consul node type: {{ consul_node_type | default('undefined') }}"
+      - "Nomad node type: {{ nomad_node_type | default('undefined') }}"
+      - "Consul Token: {{ 'Synced' if consul_tokens_synced | default(false) else 'Skipped' }}"
+      - "Nomad Token: {{ 'Synced' if nomad_tokens_synced | default(false) else 'Skipped' }}"
+      - "====================================="

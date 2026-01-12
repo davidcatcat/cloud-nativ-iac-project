@@ -1,0 +1,153 @@
+# Common Error Handling and Retry Logic
+# This file provides reusable error handling patterns for critical operations
+---
+- name: "Validate system prerequisites"
+  block:
+    - name: "Check available disk space"
+      ansible.builtin.shell: |
+        df -BG / | awk 'NR==2 {print int($4)}'
+      register: available_disk_space
+      changed_when: false
+
+    - name: "Check system load"
+      ansible.builtin.shell: |
+        uptime | awk '{print $(NF-2)}' | sed 's/,//'
+      register: system_load
+      changed_when: false
+
+    - name: "Validate minimum requirements"
+      ansible.builtin.fail:
+        msg: "System does not meet minimum requirements: disk={{ available_disk_space.stdout }}GB (min {{ min_disk_space_gb }}GB), load={{ system_load.stdout }}"
+      when: 
+        - available_disk_space.stdout | int < min_disk_space_gb | int
+        
+  rescue:
+    - name: "Log system validation failure"
+      ansible.builtin.debug:
+        msg: "System validation failed, but continuing with deployment. Please monitor system resources."
+
+- name: "Robust service operation with retry"
+  block:
+    - name: "{{ operation_description | default('Service operation') }}"
+      ansible.builtin.uri:
+        url: "{{ service_url }}"
+        method: "{{ service_method | default('GET') }}"
+        status_code: "{{ expected_status_codes | default([200]) }}"
+        timeout: "{{ api_request_timeout }}"
+        headers: "{{ service_headers | default({}) }}"
+        body: "{{ service_body | default(omit) }}"
+        body_format: "{{ service_body_format | default('json') }}"
+      register: service_operation_result
+      retries: "{{ api_request_retries }}"
+      delay: "{{ api_request_delay }}"
+      until: service_operation_result.status in (expected_status_codes | default([200]))
+      when: service_url is defined
+
+  rescue:
+    - name: "Log service operation failure"
+      ansible.builtin.debug:
+        msg: "Service operation failed after {{ api_request_retries }} retries: {{ service_operation_result.msg | default('Unknown error') }}"
+        
+    - name: "Attempt service restart if enabled"
+      ansible.builtin.systemd:
+        name: "{{ service_name }}"
+        state: restarted
+        daemon_reload: yes
+      when: 
+        - enable_service_restart | default(false)
+        - service_name is defined
+      ignore_errors: true
+      
+    - name: "Wait for service recovery"
+      ansible.builtin.wait_for:
+        host: "{{ service_host | default('127.0.0.1') }}"
+        port: "{{ service_port }}"
+        timeout: "{{ service_startup_timeout }}"
+      when: 
+        - enable_service_restart | default(false)
+        - service_port is defined
+      ignore_errors: true
+
+- name: "Robust file download with retry"
+  block:
+    - name: "{{ download_description | default('Download file') }}"
+      ansible.builtin.get_url:
+        url: "{{ download_url }}"
+        dest: "{{ download_dest }}"
+        mode: "{{ download_mode | default('0644') }}"
+        timeout: "{{ download_timeout }}"
+        backup: "{{ backup_config_files }}"
+      register: download_result
+      retries: "{{ download_retries }}"
+      delay: "{{ download_delay }}"
+      when: 
+        - download_url is defined
+        - download_dest is defined
+
+  rescue:
+    - name: "Log download failure"
+      ansible.builtin.debug:
+        msg: "Download failed after {{ download_retries }} retries: {{ download_result.msg | default('Unknown error') }}"
+        
+    - name: "Fail deployment if critical download"
+      ansible.builtin.fail:
+        msg: "Critical download failed: {{ download_url }}"
+      when: download_critical | default(false)
+
+- name: "Robust AWS operation with retry"
+  block:
+    - name: "{{ aws_operation_description | default('AWS operation') }}"
+      community.aws.secretsmanager_secret:
+        name: "{{ aws_secret_name }}"
+        region: "{{ aws_region }}"
+        aws_access_key: "{{ aws_access_key_id }}"
+        aws_secret_key: "{{ aws_secret_access_key }}"
+        state: "{{ aws_secret_state | default('present') }}"
+        secret: "{{ aws_secret_content | default(omit) }}"
+      register: aws_operation_result
+      retries: "{{ aws_operation_retries }}"
+      delay: "{{ aws_operation_delay }}"
+      when: 
+        - aws_secret_name is defined
+        - aws_access_key_id is defined
+        - aws_secret_access_key is defined
+      no_log: true
+
+  rescue:
+    - name: "Log AWS operation failure"
+      ansible.builtin.debug:
+        msg: "AWS operation failed after {{ aws_operation_retries }} retries"
+        
+    - name: "Continue without AWS if not critical"
+      ansible.builtin.set_fact:
+        aws_operation_failed: true
+      when: not (aws_operation_critical | default(true))
+
+- name: "Rollback on critical failure"
+  block:
+    - name: "Create backup before changes"
+      ansible.builtin.copy:
+        src: "{{ item }}"
+        dest: "{{ item }}.backup.{{ ansible_date_time.epoch }}"
+        remote_src: yes
+        backup: yes
+      loop: "{{ backup_files | default([]) }}"
+      when: 
+        - backup_config_files
+        - enable_rollback_on_failure
+
+    - name: "Store rollback information"
+      ansible.builtin.set_fact:
+        rollback_info:
+          timestamp: "{{ ansible_date_time.iso8601 }}"
+          backup_files: "{{ backup_files | default([]) }}"
+          rollback_enabled: "{{ enable_rollback_on_failure }}"
+
+  rescue:
+    - name: "Execute rollback procedure"
+      include_tasks: rollback.yml
+      when: enable_rollback_on_failure
+      
+    - name: "Log rollback completion"
+      ansible.builtin.debug:
+        msg: "Rollback procedure completed due to critical failure"

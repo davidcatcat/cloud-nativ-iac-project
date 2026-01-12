@@ -1,0 +1,113 @@
+# roles/nomad/tasks/main.yml
+# Main entry point for Nomad Role, coordinates installation and configuration based on `nomad_node_type`.
+
+- name: Validate nomad_node_type variable is correctly set
+  ansible.builtin.assert:
+    that:
+      - nomad_node_type is defined
+      - nomad_node_type in ["server", "client"]
+    fail_msg: "The variable 'nomad_node_type' must be defined and set to either 'server' or 'client'."
+    quiet: yes
+
+- name: Validate network interface is available
+  ansible.builtin.assert:
+    that:
+      - ansible_default_ipv4 is defined
+      - ansible_default_ipv4.address is defined
+    fail_msg: "Default IPv4 interface is not available. Please check network configuration."
+    quiet: yes
+
+- name: Validate required groups are defined for server nodes
+  ansible.builtin.assert:
+    that:
+      - groups['NOMAD_SERVER'] is defined
+      - groups['NOMAD_SERVER'] | length > 0
+    fail_msg: "NOMAD_SERVER group must be defined in inventory with at least one host."
+    quiet: yes
+  when: nomad_node_type == "server"
+
+- name: Validate required groups are defined for client nodes
+  ansible.builtin.assert:
+    that:
+      - groups['NOMAD_SERVER'] is defined
+      - groups['NOMAD_SERVER'] | length > 0
+    fail_msg: "NOMAD_SERVER group must be defined in inventory for client nodes to connect to."
+    quiet: yes
+  when: nomad_node_type == "client"
+
+- name: Display information about the Nomad node being configured
+  ansible.builtin.debug:
+    msg: "Starting configuration of {{ inventory_hostname }} as a Nomad {{ nomad_node_type }} node."
+    verbosity: 1
+
+- name: Run Nomad role dependency validations
+  ansible.builtin.include_tasks: validations.yml
+
+- name: Include tasks for Nomad binary installation and basic setup
+  ansible.builtin.include_tasks: install.yml
+  tags: [nomad-install]
+
+- name: Include tasks for configuring as a Nomad Server
+  ansible.builtin.include_tasks: configure_server.yml
+  when: nomad_node_type == "server"
+  tags: [nomad-configure, nomad-server-configure]
+
+- name: Include tasks for configuring as a Nomad Client
+  ansible.builtin.include_tasks: configure_client.yml
+  when: nomad_node_type == "client"
+  tags: [nomad-configure, nomad-client-configure]
+
+- name: Ensure Nomad systemd service is properly started and enabled
+  ansible.builtin.systemd:
+    name: nomad
+    state: started
+    enabled: "{{ nomad_service_enable_on_boot | default(true) }}"
+    daemon_reload: yes
+  register: nomad_service_start
+  retries: 3
+  delay: 10
+  until: nomad_service_start is succeeded
+  tags: [nomad-service]
+
+- name: Wait for Nomad HTTP port {{ nomad_http_port }} to become available
+  ansible.builtin.wait_for:
+    host: "{{ ansible_default_ipv4.address }}"
+    port: "{{ nomad_http_port }}"
+    delay: 10
+    timeout: 120
+    state: started
+  when: nomad_service_start is succeeded
+
+- name: Verify Nomad server leader election (run once from first server)
+  ansible.builtin.uri:
+    url: "http://{{ ansible_default_ipv4.address }}:{{ nomad_http_port }}/v1/status/leader"
+    method: GET
+    status_code: 200
+    return_content: yes
+  register: nomad_leader_check_output
+  until: 
+    - nomad_leader_check_output.status == 200
+    - nomad_leader_check_output.content | trim | length > 2
+  retries: 15
+  delay: 5
+  changed_when: false
+  run_once: true
+  delegate_to: "{{ groups['NOMAD_SERVER'][0] }}"
+  when:
+    - nomad_node_type == "server"
+    - groups['NOMAD_SERVER'] is defined
+    - groups['NOMAD_SERVER'] | length > 0
+    - inventory_hostname == groups['NOMAD_SERVER'][0]
+
+- name: Display Nomad leader election success message
+  ansible.builtin.debug:
+    msg: "Nomad leader election verified successfully. Leader is: {{ nomad_leader_check_output.content | trim }}"
+  run_once: true
+  delegate_to: "{{ groups['NOMAD_SERVER'][0] }}"
+  when:
+    - nomad_node_type == "server"
+    - groups['NOMAD_SERVER'] is defined
+    - groups['NOMAD_SERVER'] | length > 0
+    - nomad_leader_check_output is defined
+    - nomad_leader_check_output.status == 200
+    - inventory_hostname == groups['NOMAD_SERVER'][0]

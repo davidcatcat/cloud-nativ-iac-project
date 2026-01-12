@@ -1,0 +1,82 @@
+# Harbor Ansible Role default variables
+---
+# Harbor version configuration
+harbor_version: "2.13.2"
+harbor_download_url: "https://github.com/goharbor/harbor/releases/download/v{{ harbor_version }}/harbor-offline-installer-v{{ harbor_version }}.tgz"
+harbor_install_dir: "/opt"
+harbor_home: "{{ harbor_install_dir }}/harbor"
+
+# Harbor network configuration
+harbor_hostname: "{{ ansible_default_ipv4.address }}"
+harbor_http_port: 80
+harbor_https_port: 443
+
+# Harbor administrator configuration
+harbor_admin_password: "Harbor12345"
+
+# Harbor Robot Account settings
+harbor_robot_account_name: "nomad-robot"
+harbor_robot_account_description: "Nomad integration robot account"
+harbor_robot_level: "system"  # Fixed as system robot
+harbor_robot_disable: false
+harbor_robot_duration: -1  # -1 = never expires, >0 means valid days
+harbor_additional_projects: ["services"]
+harbor_robot_project_access:
+  - resource: "repository"
+    action: "push"
+  - resource: "repository"
+    action: "pull"
+harbor_api_validate_certs: false
+harbor_robot_no_log: true
+
+# Harbor project tag retention configuration
+harbor_project_tag_retention_enabled: true
+harbor_project_tag_retention_algorithm: "or"
+harbor_project_tag_retention_action: "retain"
+harbor_project_tag_retention_template: "latestPushedK"
+harbor_project_tag_retention_params:
+  latestPushedK: 10
+harbor_project_tag_retention_repository_pattern: "**"
+harbor_project_tag_retention_tag_pattern: "**"
+harbor_project_tag_retention_trigger:
+  kind: "Schedule"
+  settings:
+    cron: "0 0 8 * * *"
+
+# Harbor proxy cache (Docker Hub)
+harbor_enable_docker_hub_proxy: true
+harbor_docker_hub_project_name: "docker-hub"
+harbor_docker_hub_registry_url: "https://hub.docker.com"
+
+# Harbor service configuration
+harbor_db_password: "root123"
+harbor_data_volume: "/data"
+
+# Docker configuration (inherited from group_vars/all.yml)
+
+# Harbor component configuration
+harbor_with_clair: false
+harbor_with_trivy: true
+harbor_with_chartmuseum: true
+
+# Network repair options
+harbor_force_network_cleanup: true
+harbor_max_install_retries: 3
+
+# Harbor garbage collection configuration
+harbor_gc_enabled: true
+harbor_gc_schedule_cron: "0 0 3 * * *"  # 每天凌晨 03:00 執行
+harbor_gc_delete_untagged: true
+harbor_gc_workers: 4
+harbor_gc_dry_run: false
+
+# Harbor log rotation configuration
+harbor_log_rotation_enabled: true
+harbor_log_rotation_schedule_cron: "0 0 3 * * *"
+harbor_log_rotation_retention_hours: 720  # 30 天
+harbor_log_rotation_event_types:
+  - create_artifact
+  - delete_artifact
+  - pull_artifact
+  - other
+harbor_log_rotation_dry_run: false

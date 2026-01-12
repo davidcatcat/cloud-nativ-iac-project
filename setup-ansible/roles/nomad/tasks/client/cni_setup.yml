@@ -1,0 +1,131 @@
+# CNI Network Setup for Nomad Client
+# Configures Container Network Interface for workload networking
+---
+- name: Create CNI directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: '0755'
+  loop:
+    - /opt/cni/bin
+    - /opt/cni/config
+  tags: [cni-install]
+
+- name: Template default bridge CNI configuration
+  ansible.builtin.template:
+    src: cni_bridge.conflist.j2
+    dest: /opt/cni/config/nomad.conflist
+    mode: '0644'
+  tags: [cni-config]
+
+- name: Check if consul-cni plugin is already installed
+  ansible.builtin.stat:
+    path: /opt/cni/bin/consul-cni
+  register: consul_cni_check
+  tags: [cni-check]
+
+- name: Set CNI plugin version
+  ansible.builtin.set_fact:
+    cni_plugins_version: "v1.3.0"
+  tags: [cni-install]
+
+- name: Determine system architecture for CNI plugins
+  ansible.builtin.set_fact:
+    cni_arch: "{{ 'amd64' if ansible_architecture == 'x86_64' else ansible_architecture }}"
+  tags: [cni-install]
+
+- name: Check if CNI bridge plugin is already installed
+  ansible.builtin.stat:
+    path: /opt/cni/bin/bridge
+  register: cni_bridge_check
+  tags: [cni-check]
+
+- name: Download CNI reference plugins
+  ansible.builtin.get_url:
+    url: "https://github.com/containernetworking/plugins/releases/download/{{ cni_plugins_version }}/cni-plugins-linux-{{ cni_arch }}-{{ cni_plugins_version }}.tgz"
+    dest: /tmp/cni-plugins.tgz
+    mode: '0644'
+  when: not cni_bridge_check.stat.exists
+  tags: [cni-install]
+
+- name: Extract CNI reference plugins
+  ansible.builtin.unarchive:
+    src: /tmp/cni-plugins.tgz
+    dest: /opt/cni/bin
+    remote_src: yes
+    owner: root
+    group: root
+    mode: '0755'
+  when: not cni_bridge_check.stat.exists
+  tags: [cni-install]
+
+- name: Remove CNI plugins archive
+  ansible.builtin.file:
+    path: /tmp/cni-plugins.tgz
+    state: absent
+  tags: [cni-cleanup]
+
+- name: Load required kernel modules for bridge networking
+  community.general.modprobe:
+    name: "{{ item }}"
+    state: present
+  loop:
+    - bridge
+    - br_netfilter
+  ignore_errors: true
+  tags: [cni-kernel]
+
+- name: Ensure bridge modules load on boot
+  ansible.builtin.lineinfile:
+    path: /etc/modules-load.d/bridge.conf
+    line: "{{ item }}"
+    create: yes
+    mode: '0644'
+  loop:
+    - bridge
+    - br_netfilter
+  tags: [cni-kernel]
+
+- name: Configure bridge networking sysctl parameters
+  ansible.posix.sysctl:
+    name: "{{ item }}"
+    value: '1'
+    state: present
+    sysctl_file: /etc/sysctl.d/99-bridge-nf-call.conf
+    reload: yes
+  loop:
+    - net.bridge.bridge-nf-call-arptables
+    - net.bridge.bridge-nf-call-ip6tables  
+    - net.bridge.bridge-nf-call-iptables
+  ignore_errors: true
+  tags: [cni-kernel]
+
+- name: Apply sysctl settings
+  ansible.builtin.command: sysctl --system
+  changed_when: false
+  tags: [cni-kernel]
+
+- name: Download and install consul-cni plugin
+  ansible.builtin.get_url:
+    url: "https://releases.hashicorp.com/consul-cni/1.2.0/consul-cni_1.2.0_linux_{{ cni_arch }}.zip"
+    dest: /tmp/consul-cni.zip
+    mode: '0644'
+  when: not consul_cni_check.stat.exists
+  tags: [consul-cni]
+
+- name: Extract consul-cni plugin
+  ansible.builtin.unarchive:
+    src: /tmp/consul-cni.zip
+    dest: /opt/cni/bin
+    remote_src: yes
+    owner: root
+    group: root
+    mode: '0755'
+  when: not consul_cni_check.stat.exists
+  tags: [consul-cni]
+
+- name: Remove consul-cni archive
+  ansible.builtin.file:
+    path: /tmp/consul-cni.zip
+    state: absent
+  tags: [cni-cleanup]

@@ -1,0 +1,37 @@
+---
+# MinIO Cluster Deployment Playbook
+- name: Deploy MinIO Cluster
+  hosts: MINIO_CLUSTER
+  become: yes
+  gather_facts: yes
+  
+  roles:
+    - role: minio
+  
+  post_tasks:
+    - name: Display MinIO cluster information
+      debug:
+        msg:
+          - "=== MinIO Cluster Deployment Complete ==="
+          - "Cluster node count: {{ groups['MINIO_CLUSTER'] | length }}"
+          - "API access URLs:"
+      run_once: true
+    
+    - name: List all node API URLs
+      debug:
+        msg: "  - http://{{ hostvars[item]['ansible_host'] }}:{{ minio_api_port }}"
+      loop: "{{ groups['MINIO_CLUSTER'] }}"
+      run_once: true
+    
+    - name: List all node console URLs
+      debug:
+        msg: "Console URL: http://{{ hostvars[item]['ansible_host'] }}:{{ minio_console_port }}"
+      loop: "{{ groups['MINIO_CLUSTER'] }}"
+      run_once: true
+    
+    - name: Display login information
+      debug:
+        msg:
+          - "Username: {{ minio_root_user }}"
+          - "Password: {{ minio_root_password }}"
+      run_once: true

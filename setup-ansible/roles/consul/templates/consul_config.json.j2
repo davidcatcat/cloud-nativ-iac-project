@@ -1,0 +1,55 @@
+{
+  {% if consul_node_type == 'agent' %}
+  "leave_on_terminate" : true,
+  {% endif %}
+  "datacenter": "{{ consul_datacenter }}",
+  "data_dir": "{{ consul_data_dir_effective }}",
+  "log_level": "{{ consul_log_level | default('INFO') }}",
+  "enable_syslog": false,
+  "log_file": "/var/log/consul/consul.log",
+  "log_rotate_bytes": 1073741824,
+  "log_rotate_duration": "24h",
+  "log_rotate_max_files": 10,
+  "node_name": "{{ consul_node_name_effective }}",
+  "server": {{ 'true' if consul_node_type == 'server' else 'false' }},
+  "bind_addr": "{{ consul_bind_addr_effective }}",
+  "client_addr": "{{ consul_client_address }}",
+  "ui_config": {
+    "enabled": {{ 'true' if consul_node_type == 'server' else 'false' }}
+  },
+{% if consul_node_type == 'server' %}
+  "bootstrap_expect": {{ consul_bootstrap_expect_effective }},
+{% endif %}
+  "retry_join": [
+    {% for host in groups['CONSUL_SERVER'] %}
+     "{{ hostvars[host].get('ansible_host', host) }}"{% if not loop.last %},{% endif %}
+    {% endfor %}
+  ],
+  "ports": {
+    "dns": {{ consul_server_dns_port | default(8600) }},
+    "http": {{ consul_server_http_port | default(8500) }},
+    "grpc": {{ consul_server_grpc_port | default(8502) }}
+  },
+  "acl": {
+    "enabled": {{ consul_acl_enabled | default(true) | lower }},
+    "default_policy": "{{ consul_acl_default_policy | default('deny') }}",
+    "enable_token_persistence": true
+  },
+  "connect": {
+    "enabled": {{ consul_connect_enabled | default(true) | lower }}
+  },
+  "telemetry": {
+    "prometheus_retention_time": "{{ consul_telemetry_prometheus_retention_time }}",
+    "disable_hostname": {{ consul_telemetry_disable_hostname | lower }}
+  },
+{% if consul_node_type == 'server' %}
+  "enable_central_service_config": true
+{% else %}
+  "enable_script_checks": true,
+  "recursors": [
+    {% for recursor in consul_agent_recursors | default([]) %}
+    "{{ recursor }}"{% if not loop.last %},{% endif %}
+    {% endfor %}
+  ]
+{% endif %}
+}

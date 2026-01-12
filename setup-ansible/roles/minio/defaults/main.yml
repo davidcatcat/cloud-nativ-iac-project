@@ -1,0 +1,40 @@
+# MinIO default variables (Binary version)
+---
+# MinIO binary download configuration
+minio_version: "RELEASE.2025-07-23T15-54-02Z"
+minio_download_url: "https://dl.min.io/server/minio/release/linux-amd64/archive/minio.{{ minio_version }}"
+minio_install_dir: "/usr/local/bin"
+minio_binary_path: "{{ minio_install_dir }}/minio"
+
+# MinIO user configuration
+minio_user: "minio"
+minio_group: "minio"
+minio_uid: 1001
+minio_gid: 1001
+
+# MinIO network configuration
+minio_api_port: 9000
+minio_console_port: 9001
+minio_bind_address: "0.0.0.0"
+
+# MinIO authentication information
+minio_root_user: "minioadmin"
+minio_root_password: "minioadmin123"
+
+# MinIO directory configuration
+minio_data_dir: "/data/minio"
+minio_config_dir: "/etc/minio"
+minio_log_dir: "/var/log/minio"
+minio_pid_dir: "/var/run/minio"
+
+# MinIO cluster configuration
+minio_cluster_mode: true
+minio_cluster_endpoints: []
+
+# MinIO service configuration
+minio_service_name: "minio"
+minio_service_enabled: true
+minio_service_state: "started"
+
+# MinIO environment file
+minio_env_file: "{{ minio_config_dir }}/minio.env"

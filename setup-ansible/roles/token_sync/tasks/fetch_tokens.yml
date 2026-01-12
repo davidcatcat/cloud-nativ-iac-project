@@ -1,0 +1,100 @@
+# Fetch Tokens from AWS Secrets Manager
+---
+- name: "Ensure boto3 is installed"
+  pip:
+    name: boto3
+    state: present
+    extra_args: "--user"
+  delegate_to: localhost
+  run_once: true
+  become: no
+
+- name: "Check if Secret exists"
+  shell: |
+    aws secretsmanager describe-secret \
+      --secret-id "{{ cloud_native_secret_name }}" \
+      --region "{{ aws_region }}"
+  environment:
+    AWS_ACCESS_KEY_ID: "{{ aws_access_key_id }}"
+    AWS_SECRET_ACCESS_KEY: "{{ aws_secret_access_key }}"
+  register: secret_exists_check
+  delegate_to: localhost
+  run_once: true
+  become: no
+  failed_when: false
+
+- name: "Display Secret check results"
+  debug:
+    msg:
+      - "Secret name: {{ cloud_native_secret_name }}"
+      - "Check result: {{ secret_exists_check.rc }}"
+      - "Error message: {{ secret_exists_check.stderr if secret_exists_check.rc != 0 else 'Secret exists' }}"
+
+- name: "Fetch and parse Secret from AWS Secrets Manager"
+  shell: |
+    aws secretsmanager get-secret-value \
+      --secret-id "{{ cloud_native_secret_name }}" \
+      --region "{{ aws_region }}" \
+      --query SecretString \
+      --output text
+  environment:
+    AWS_ACCESS_KEY_ID: "{{ aws_access_key_id }}"
+    AWS_SECRET_ACCESS_KEY: "{{ aws_secret_access_key }}"
+  register: aws_secret_result
+  delegate_to: localhost
+  run_once: true
+  become: no
+  when: secret_exists_check.rc == 0
+  no_log: true
+
+- name: "Parse Secret JSON"
+  set_fact:
+    secret_data: "{{ aws_secret_result.stdout | from_json }}"
+  when: secret_exists_check.rc == 0
+  no_log: true
+
+- name: "Set Consul/Nomad Token variables"
+  set_fact:
+    consul_client_agent_token: "{{ secret_data.consul.client_agent_token | default(secret_data.consul.agent_token | default('')) }}"
+    consul_client_default_token: "{{ secret_data.consul.client_default_token | default(secret_data.consul.agent_token | default('')) }}"
+    consul_server_agent_token: "{{ secret_data.consul.server_agent_token | default(secret_data.consul.server_token | default('')) }}"
+    consul_server_default_token: "{{ secret_data.consul.server_default_token | default(secret_data.consul.server_token | default('')) }}"
+    consul_bootstrap_token: "{{ secret_data.consul.bootstrap_token }}"
+    consul_nomad_integration_token: "{{ secret_data.consul.nomad_integration_token }}"
+  when: secret_exists_check.rc == 0
+  no_log: true
+
+- name: "Display Token information fetched from AWS Secrets Manager"
+  debug:
+    msg:
+      - "=== AWS Secrets Manager Token information ==="
+      - "Secret name: {{ cloud_native_secret_name }}"
+      - "All Tokens successfully loaded and verified"
+      - "Token length check:"
+      - "  - Client Agent Token: {{ consul_client_agent_token | length }} characters"
+      - "  - Client Default Token: {{ consul_client_default_token | length }} characters"
+      - "  - Server Agent Token: {{ consul_server_agent_token | length }} characters"
+      - "  - Server Default Token: {{ consul_server_default_token | length }} characters"
+      - "  - Bootstrap Token: {{ consul_bootstrap_token | length }} characters"
+      - "  - Nomad Integration Token: {{ consul_nomad_integration_token | length }} characters"
+      - "====================================="
+  when: secret_exists_check.rc == 0
+
+- name: "Handle case where Secret does not exist"
+  fail:
+    msg: "AWS Secret '{{ cloud_native_secret_name }}' does not exist or cannot be accessed. Please check: 1) Secret name is correct 2) AWS credentials are valid 3) Region settings are correct"
+  when: secret_exists_check.rc != 0
+
+- name: "Verify Tokens integrity"
+  fail:
+    msg: "Token data incomplete: {{ item }}"
+  when: 
+    - secret_exists_check.rc == 0
+    - vars[item] is not defined or vars[item] == ""
+  loop:
+    - consul_client_agent_token
+    - consul_client_default_token
+    - consul_server_agent_token
+    - consul_server_default_token
+    - consul_bootstrap_token
+    - consul_nomad_integration_token

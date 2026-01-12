@@ -1,0 +1,37 @@
+# {{ ansible_managed }}
+# Nomad systemd service unit file
+
+[Unit]
+Description=Nomad
+Documentation=https://www.nomadproject.io/
+Requires=network-online.target
+After=network-online.target
+Wants=consul.service
+After=consul.service
+
+[Service]
+Type=notify
+User={{ nomad_user }}
+Group={{ nomad_group }}
+ExecStart={{ nomad_install_dir }}/nomad agent -config={{ nomad_config_dir }}
+ExecReload=/bin/kill -HUP $MAINPID
+KillMode=process
+Restart=on-failure
+LimitNOFILE=65536
+StandardOutput=append:/var/log/nomad/nomad.log
+StandardError=append:/var/log/nomad/nomad.log
+
+# Security settings (relaxed for root user)
+{% if nomad_user != "root" %}
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=read-only
+ProtectSystem=strict
+ReadWritePaths={{ nomad_data_dir }} {{ nomad_config_dir }}
+{% endif %}
+
+# Environment
+Environment=NOMAD_DISABLE_UPDATE_CHECK=true
+
+[Install]
+WantedBy=multi-user.target

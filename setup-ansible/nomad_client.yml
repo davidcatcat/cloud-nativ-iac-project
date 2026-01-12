@@ -1,0 +1,31 @@
+# nomad_client.yml
+# Nomad Client 和 Consul Agent 部署 Playbook
+
+- name: Deploy and Configure Nomad Client
+  hosts: NOMAD_CLIENT
+  gather_facts: yes
+  become: yes
+
+  pre_tasks:
+    - name: Ensure required Ansible collections are installed
+      ansible.builtin.command:
+        cmd: ansible-galaxy collection install ansible.posix community.general --force
+      changed_when: false
+      become: false
+      run_once: true
+      delegate_to: localhost
+
+  roles:
+    - role: nomad
+      nomad_node_type: client
+      tags: [nomad, nomad-client, core-infra]
+
+  post_tasks:
+    - name: Refresh dnsmasq configuration after Docker setup
+      ansible.builtin.include_role:
+        name: dnsmasq_consul
+      vars:
+        dnsmasq_consul_flush_handlers: true
+        dnsmasq_consul_listen_filename: 21-nomad-client-listen.conf
+        dnsmasq_consul_listen_addresses: ["172.17.0.1"]
+      tags: [consul, dnsmasq]

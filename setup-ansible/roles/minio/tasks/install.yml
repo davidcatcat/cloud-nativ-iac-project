@@ -1,0 +1,52 @@
+# MinIO Binary Installation Tasks
+---
+- name: Create MinIO group
+  group:
+    name: "{{ minio_group }}"
+    gid: "{{ minio_gid }}"
+    state: present
+  when: minio_user != "root"
+
+- name: Create MinIO user
+  user:
+    name: "{{ minio_user }}"
+    uid: "{{ minio_uid }}"
+    group: "{{ minio_group }}"
+    home: "{{ minio_data_dir }}"
+    shell: /bin/bash
+    create_home: no
+    system: yes
+    state: present
+  when: minio_user != "root"
+
+- name: Create MinIO directories
+  file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ minio_user }}"
+    group: "{{ minio_group }}"
+    mode: '0755'
+  loop:
+    - "{{ minio_data_dir }}"
+    - "{{ minio_config_dir }}"
+    - "{{ minio_log_dir }}"
+    - "{{ minio_pid_dir }}"
+
+- name: Download MinIO binary
+  get_url:
+    url: "{{ minio_download_url }}"
+    dest: "{{ minio_binary_path }}"
+    mode: '0755'
+    owner: root
+    group: root
+    backup: yes
+  notify: restart minio
+
+- name: Verify MinIO binary
+  command: "{{ minio_binary_path }} --version"
+  register: minio_version_check
+  changed_when: false
+
+- name: Display MinIO version
+  debug:
+    msg: "MinIO version: {{ minio_version_check.stdout }}"

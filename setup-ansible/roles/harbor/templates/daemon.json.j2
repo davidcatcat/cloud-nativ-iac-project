@@ -1,0 +1,11 @@
+{
+  "bip": "{{ docker_daemon_config['bip'] }}",
+  "default-address-pools": [
+{% for pool in docker_daemon_config['default-address-pools'] %}
+    {
+      "base": "{{ pool.base }}",
+      "size": {{ pool.size }}
+    }{% if not loop.last %},{% endif %}
+{% endfor %}
+  ]
+}

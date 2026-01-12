@@ -1,0 +1,20 @@
+---
+# 讀取 Consul KV 中以 ansible/inventory/hosts/<hostname> 命名的 JSON 內容並轉換成動態 inventory。
+plugin: community.general.consul_kv
+url: "{{ lookup('env', 'CONSUL_HTTP_ADDR') | default('http://127.0.0.1:8500', true) }}"
+token: "{{ lookup('env', 'CONSUL_HTTP_TOKEN') | default(omit, true) }}"
+validate_certs: false
+key_prefix: ansible/inventory/hosts
+strict: true
+wantlist: true
+compose:
+  ansible_host: item.value.ansible_host | default(item.value.address, true) | default(item.key.split('/')[-1])
+  ansible_port: item.value.ansible_port | default(22)
+  node_class: item.value.node_class | default(omit)
+  ansible_user: item.value.ansible_user | default(omit)
+  target_env: item.value.target_env | default(item.value.environment, true) | default(omit)
+  environment: item.value.environment | default(omit)
+keyed_groups:
+  - key: item.value.groups | default([])
+    prefix: ""
+    separator: ""

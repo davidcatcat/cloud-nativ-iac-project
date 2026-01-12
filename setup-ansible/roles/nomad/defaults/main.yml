@@ -1,0 +1,88 @@
+# roles/nomad/defaults/main.yml
+# Default variable configuration for Nomad Role
+
+# ========================================
+# Nomad basic configuration
+# ========================================
+# nomad_version moved to group_vars/all.yml to avoid duplication
+# nomad_datacenter uses consul_datacenter from group_vars/all.yml
+nomad_region: "global"
+nomad_log_level: "INFO"
+
+# ========================================
+# Network and connection configuration
+# ========================================
+nomad_bind_address: "0.0.0.0"
+nomad_http_port: 4646
+nomad_rpc_port: 4647
+nomad_serf_port: 4648
+
+# ========================================
+# Directory and user configuration
+# ========================================
+nomad_install_dir: "/usr/local/bin"
+nomad_config_dir: "/etc/nomad.d"
+nomad_data_dir: "/opt/nomad"
+nomad_user: "nomad"
+nomad_group: "nomad"
+
+# ========================================
+# Consul integration configuration
+# ========================================
+nomad_consul_host: "{{ ansible_default_ipv4.address }}"
+nomad_consul_address: "{{ nomad_consul_host }}:8500"
+nomad_consul_grpc_address: "{{ nomad_consul_host }}:8502"
+nomad_consul_auto_advertise: true
+nomad_consul_server_service_name: "nomad"
+nomad_consul_client_service_name: "nomad-client"
+nomad_consul_tags: []
+
+# ========================================
+# Service configuration
+# ========================================
+nomad_service_enable_on_boot: true
+nomad_service_restart_on_failure: true
+
+# ========================================
+# Server specific configuration (used when nomad_node_type == "server")
+# ========================================
+nomad_server_bootstrap_expect: 3
+nomad_server_enabled: true
+nomad_server_encrypt: ""
+
+# ========================================
+# Client specific configuration (used when nomad_node_type == "client")
+# ========================================
+nomad_client_enabled: true
+nomad_client_servers: []
+nomad_client_node_class: ""
+nomad_client_node_pool: "default"
+
+# ========================================
+# Package dependency configuration
+# ========================================
+nomad_packages:
+  - unzip
+  - curl
+  - ca-certificates
+
+# ========================================
+# Docker configuration defaults
+# ========================================
+nomad_docker_bridge_cidr: "172.17.0.1/16"
+nomad_docker_bridge_gateway: "{{ nomad_docker_bridge_cidr.split('/')[0] }}"
+
+# ========================================
+# Permissions scan tuning
+# ========================================
+nomad_permissions_scan_depth: 2
+nomad_permissions_excludes:
+  - "^alloc"
+  - "^client/csi/node"
+  - "^alloc_mounts"
+  - "^volumes"
+
+# ========================================
+# Default node type (must be overridden in playbook)
+# ========================================
+nomad_node_type: "client"  # server or client

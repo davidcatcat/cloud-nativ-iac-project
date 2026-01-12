@@ -1,0 +1,11 @@
+# Managed by Ansible - consul dnsmasq listen configuration
+{% for addr in (dnsmasq_consul_effective_addresses | default([])) | select('truthy') | unique %}
+listen-address={{ addr }}
+{% endfor %}
+
+
+{% if dnsmasq_consul_bind_dynamic | default(true) | bool %}
+bind-dynamic
+{% else %}
+bind-interfaces
+{% endif %}

@@ -1,0 +1,290 @@
+# Create Harbor projects
+---
+- name: "Set Harbor API basic information (Projects)"
+  set_fact:
+    harbor_api_scheme: "{{ 'https' if harbor_enable_https | default(false) else 'http' }}"
+    harbor_api_port: "{{ harbor_https_port if harbor_enable_https | default(false) else harbor_http_port }}"
+
+- name: "Calculate Harbor API Base URL (Projects)"
+  set_fact:
+    harbor_api_base_url: "{{ harbor_api_scheme }}://{{ harbor_hostname }}:{{ harbor_api_port }}"
+
+- name: "Ensure Docker Hub proxy registry exists"
+  when: harbor_enable_docker_hub_proxy | default(false)
+  block:
+    - name: "Lookup Docker Hub registry"
+      uri:
+        url: "{{ harbor_api_base_url }}/api/v2.0/registries"
+        method: GET
+        status_code: 200
+        validate_certs: "{{ harbor_api_validate_certs | bool }}"
+        user: "admin"
+        password: "{{ harbor_admin_password }}"
+        force_basic_auth: true
+      register: harbor_docker_hub_registry_lookup
+      failed_when: false
+
+    - name: "Filter Docker Hub registry from lookup"
+      set_fact:
+        harbor_docker_hub_registry_entry: >-
+          {{ (harbor_docker_hub_registry_lookup.json | default([]))
+              | selectattr('name', 'equalto', harbor_docker_hub_project_name)
+              | list }}
+
+    - name: "Create Docker Hub proxy registry"
+      uri:
+        url: "{{ harbor_api_base_url }}/api/v2.0/registries"
+        method: POST
+        status_code: 201
+        body_format: json
+        body:
+          name: "{{ harbor_docker_hub_project_name }}"
+          type: "docker-hub"
+          url: "{{ harbor_docker_hub_registry_url }}"
+          credential_type: "anonymous"
+        validate_certs: "{{ harbor_api_validate_certs | bool }}"
+        user: "admin"
+        password: "{{ harbor_admin_password }}"
+        force_basic_auth: true
+      when: harbor_docker_hub_registry_entry | length == 0
+      register: harbor_docker_hub_registry_create
+
+    - name: "Refresh Docker Hub registry lookup"
+      uri:
+        url: "{{ harbor_api_base_url }}/api/v2.0/registries"
+        method: GET
+        status_code: 200
+        validate_certs: "{{ harbor_api_validate_certs | bool }}"
+        user: "admin"
+        password: "{{ harbor_admin_password }}"
+        force_basic_auth: true
+      register: harbor_docker_hub_registry_lookup
+      when: harbor_docker_hub_registry_entry | length == 0
+
+    - name: "Refresh registry entry"
+      set_fact:
+        harbor_docker_hub_registry_entry: >-
+          {{ (harbor_docker_hub_registry_lookup.json | default([]))
+              | selectattr('name', 'equalto', harbor_docker_hub_project_name)
+              | list }}
+      when: harbor_docker_hub_registry_entry | length == 0
+
+    - name: "Record Docker Hub registry ID"
+      set_fact:
+        harbor_docker_hub_registry_id: "{{ harbor_docker_hub_registry_entry[0].id }}"
+      when: harbor_docker_hub_registry_entry | length > 0
+
+- name: "Ensure Docker Hub proxy project exists"
+  when:
+    - harbor_enable_docker_hub_proxy | default(false)
+    - harbor_docker_hub_registry_id is defined
+  block:
+    - name: "Lookup Docker Hub proxy project"
+      uri:
+        url: "{{ harbor_api_base_url }}/api/v2.0/projects?name={{ harbor_docker_hub_project_name | urlencode }}"
+        method: GET
+        status_code: 200
+        validate_certs: "{{ harbor_api_validate_certs | bool }}"
+        user: "admin"
+        password: "{{ harbor_admin_password }}"
+        force_basic_auth: true
+      register: harbor_docker_hub_project_lookup
+
+    - name: "Create Docker Hub proxy project"
+      uri:
+        url: "{{ harbor_api_base_url }}/api/v2.0/projects"
+        method: POST
+        status_code: 201
+        headers:
+          Content-Type: "application/json"
+        body: "{{ {
+          'project_name': harbor_docker_hub_project_name,
+          'metadata': {'public': 'true'},
+          'registry_id': (harbor_docker_hub_registry_id | int)
+        } | to_json }}"
+        validate_certs: "{{ harbor_api_validate_certs | bool }}"
+        user: "admin"
+        password: "{{ harbor_admin_password }}"
+        force_basic_auth: true
+      when: harbor_docker_hub_project_lookup.json | length == 0
+
+- name: "Check if Harbor projects exist"
+  uri:
+    url: "{{ harbor_api_base_url }}/api/v2.0/projects?name={{ item | urlencode }}"
+    method: GET
+    status_code: 200
+    validate_certs: "{{ harbor_api_validate_certs | bool }}"
+    user: "admin"
+    password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+  register: harbor_project_lookup
+  loop: "{{ harbor_additional_projects | default([]) }}"
+  loop_control:
+    label: "{{ item }}"
+  when: harbor_additional_projects | default([]) | length > 0
+
+- name: "Create Harbor projects (private)"
+  uri:
+    url: "{{ harbor_api_base_url }}/api/v2.0/projects"
+    method: POST
+    body_format: json
+    body:
+      project_name: "{{ item.item }}"
+      metadata:
+        public: "false"
+    status_code: 201
+    validate_certs: "{{ harbor_api_validate_certs | bool }}"
+    user: "admin"
+    password: "{{ harbor_admin_password }}"
+    force_basic_auth: true
+  loop: "{{ harbor_project_lookup.results | default([]) }}"
+  loop_control:
+    label: "{{ item.item }}"
+  when:
+    - harbor_additional_projects | default([]) | length > 0
+    - item.json | default([]) | length == 0
+
+- name: "Display Harbor project creation results"
+  debug:
+    msg: "Ensured Harbor projects exist: {{ harbor_additional_projects }}"
+  when: harbor_additional_projects | default([]) | length > 0
+
+- name: "Ensure Harbor project tag retention policies"
+  when:
+    - harbor_project_tag_retention_enabled | default(false)
+    - harbor_additional_projects | default([]) | length > 0
+  block:
+    - name: "Fetch Harbor project details for tag retention"
+      uri:
+        url: "{{ harbor_api_base_url }}/api/v2.0/projects?name={{ item | urlencode }}"
+        method: GET
+        status_code: 200
+        validate_certs: "{{ harbor_api_validate_certs | bool }}"
+        user: "admin"
+        password: "{{ harbor_admin_password }}"
+        force_basic_auth: true
+      register: harbor_project_tag_retention_details
+      loop: "{{ harbor_additional_projects }}"
+      loop_control:
+        label: "{{ item }}"
+
+    - name: "Assemble Harbor project map for tag retention"
+      set_fact:
+        harbor_project_tag_retention_map: "{{ harbor_project_tag_retention_map | default({}) | combine({ item.item: item.json[0] }) }}"
+      loop: "{{ harbor_project_tag_retention_details.results | default([]) }}"
+      when: item.json | default([]) | length > 0
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: "Prepare Harbor tag retention rule template"
+      set_fact:
+        harbor_project_tag_retention_rule: >-
+          {{
+            {
+              'action': harbor_project_tag_retention_action,
+              'template': harbor_project_tag_retention_template,
+              'params': harbor_project_tag_retention_params,
+              'scope_selectors': {
+                'repository': [
+                  {
+                    'kind': 'doublestar',
+                    'decoration': 'repoMatches',
+                    'pattern': harbor_project_tag_retention_repository_pattern
+                  }
+                ]
+              },
+              'tag_selectors': [
+                {
+                  'kind': 'doublestar',
+                  'decoration': 'matches',
+                  'pattern': harbor_project_tag_retention_tag_pattern,
+                  'extras': ''
+                }
+              ]
+            }
+          }}
+      when: harbor_project_tag_retention_map | default({}) | length > 0
+
+    - name: "Lookup Harbor project tag retention policies"
+      uri:
+        url: "{{ harbor_api_base_url }}/api/v2.0/retentions/project/{{ harbor_project_entry.value.project_id }}"
+        method: GET
+        status_code:
+          - 200
+          - 404
+        validate_certs: "{{ harbor_api_validate_certs | bool }}"
+        user: "admin"
+        password: "{{ harbor_admin_password }}"
+        force_basic_auth: true
+      register: harbor_project_tag_retention_lookup
+      failed_when: false
+      when: harbor_project_tag_retention_map | default({}) | length > 0
+      loop: "{{ harbor_project_tag_retention_map | default({}) | dict2items }}"
+      loop_control:
+        loop_var: harbor_project_entry
+        label: "{{ harbor_project_entry.key }}"
+
+    - name: "Create Harbor project tag retention policies"
+      uri:
+        url: "{{ harbor_api_base_url }}/api/v2.0/retentions"
+        method: POST
+        status_code: 201
+        body_format: json
+        body: "{{ {
+          'algorithm': harbor_project_tag_retention_algorithm,
+          'rules': [harbor_project_tag_retention_rule],
+          'scope': {
+            'level': 'project',
+            'ref': harbor_retention_entry.harbor_project_entry.value.project_id | int
+          },
+          'trigger': harbor_project_tag_retention_trigger
+        } }}"
+        validate_certs: "{{ harbor_api_validate_certs | bool }}"
+        user: "admin"
+        password: "{{ harbor_admin_password }}"
+        force_basic_auth: true
+      loop: "{{ harbor_project_tag_retention_lookup.results | default([]) }}"
+      loop_control:
+        loop_var: harbor_retention_entry
+        label: "{{ harbor_retention_entry.harbor_project_entry.key }}"
+      when:
+        - harbor_project_tag_retention_map | default({}) | length > 0
+        - harbor_retention_entry.status | default(0) | int != 200
+
+    - name: "Update Harbor project tag retention policies"
+      uri:
+        url: "{{ harbor_api_base_url }}/api/v2.0/retentions/{{ harbor_retention_entry.json.id }}"
+        method: PUT
+        status_code: 200
+        body_format: json
+        body: "{{ {
+          'algorithm': harbor_project_tag_retention_algorithm,
+          'rules': [harbor_project_tag_retention_rule],
+          'scope': {
+            'level': 'project',
+            'ref': harbor_retention_entry.harbor_project_entry.value.project_id | int
+          },
+          'trigger': harbor_project_tag_retention_trigger
+        } }}"
+        validate_certs: "{{ harbor_api_validate_certs | bool }}"
+        user: "admin"
+        password: "{{ harbor_admin_password }}"
+        force_basic_auth: true
+      loop: "{{ harbor_project_tag_retention_lookup.results | default([]) }}"
+      loop_control:
+        loop_var: harbor_retention_entry
+        label: "{{ harbor_retention_entry.harbor_project_entry.key }}"
+      when:
+        - harbor_project_tag_retention_map | default({}) | length > 0
+        - harbor_retention_entry.status | default(0) | int == 200
+        - (
+            harbor_retention_entry.json.algorithm | default('') != harbor_project_tag_retention_algorithm
+            or (harbor_retention_entry.json | json_query('rules') | default([]) | length == 0)
+            or (harbor_retention_entry.json | json_query('rules[0].action') | default('')) != harbor_project_tag_retention_rule.action
+            or (harbor_retention_entry.json | json_query('rules[0].template') | default('')) != harbor_project_tag_retention_rule.template
+            or (harbor_retention_entry.json | json_query('rules[0].params') | default({})) != harbor_project_tag_retention_rule.params
+            or (harbor_retention_entry.json | json_query('rules[0].scope_selectors.repository[0].pattern') | default('')) != harbor_project_tag_retention_rule.scope_selectors.repository[0].pattern
+            or (harbor_retention_entry.json | json_query('rules[0].tag_selectors[0].pattern') | default('')) != harbor_project_tag_retention_rule.tag_selectors[0].pattern
+            or (harbor_retention_entry.json | json_query('trigger.kind') | default('')) != harbor_project_tag_retention_trigger.kind
+            or (harbor_retention_entry.json | json_query('trigger.settings.cron') | default('')) != harbor_project_tag_retention_trigger.settings.cron
+          )

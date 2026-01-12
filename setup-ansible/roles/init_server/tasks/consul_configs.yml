@@ -1,0 +1,295 @@
+# Consul configuration deployment (using CLI)
+---
+# Debug information
+- name: "Debug - Display Consul Bootstrap Token status"
+  debug:
+    msg:
+      - "Consul Bootstrap Token exists: {{ 'Yes' if consul_bootstrap_token is defined and consul_bootstrap_token != '' else 'No' }}"
+      - "Token length: {{ consul_bootstrap_token | length if consul_bootstrap_token is defined else 'N/A' }}"
+      - "Current node: {{ inventory_hostname }}"
+
+- name: "Create temporary configuration directory"
+  file:
+    path: /tmp/consul-config
+    state: directory
+    mode: '0750'
+
+- name: "Set Consul Token environment variables"
+  set_fact:
+    consul_token_env:
+      CONSUL_HTTP_TOKEN: "{{ consul_bootstrap_token }}"
+      CONSUL_HTTP_ADDR: "127.0.0.1:8500"
+
+- name: "Ensure Consul Bootstrap Token is obtained"
+  ansible.builtin.fail:
+    msg: "Consul Bootstrap Token missing, cannot deploy Consul configuration. Please complete ACL bootstrap or provide token first."
+  when: consul_bootstrap_token | default('') | length == 0
+
+# Step 1: Deploy Service Mesh configuration
+- name: "Copy proxy-defaults-config to remote host"
+  template:
+    src: proxy-defaults-config.json
+    dest: /tmp/consul-config/proxy-defaults-config.json
+    mode: '0644'
+
+- name: "Copy mesh-config to remote host"
+  template:
+    src: mesh-config.json
+    dest: /tmp/consul-config/mesh-config.json
+    mode: '0644'
+
+
+- name: "Report Consul Token environment variables"
+  debug:
+    msg:
+      - "consul_bootstrap_token length: {{ consul_bootstrap_token | default('') | length }} characters"
+      - "consul_token_env keys: {{ consul_token_env.keys() | list if consul_token_env is defined else [] }}"
+  when: consul_bootstrap_token | default('') | length > 0
+
+- name: "Debug Consul Token environment variables (detailed)"
+  debug:
+    msg:
+      - "consul_bootstrap_token (debug): {{ consul_bootstrap_token }}"
+      - "consul_token_env (debug): {{ consul_token_env }}"
+  when:
+    - debug_mode | default(false)
+    - consul_bootstrap_token | default('') | length > 0
+
+- name: "Deploy mesh-config (must deploy first to allow permissive mTLS)"
+  command: consul config write /tmp/consul-config/mesh-config.json
+  environment: "{{ consul_token_env }}"
+  register: mesh_config_result
+  
+- name: "Deploy proxy-defaults-config"
+  command: consul config write /tmp/consul-config/proxy-defaults-config.json
+  environment: "{{ consul_token_env }}"
+  register: proxy_defaults_result
+
+
+# Step 2: Create Policies
+- name: "Copy client-agent-policy to remote host"
+  template:
+    src: client-agent-policy.hcl
+    dest: /tmp/consul-config/client-agent-policy.hcl
+    mode: '0644'
+
+- name: "Copy client-default-policy to remote host"
+  template:
+    src: client-default-policy.hcl
+    dest: /tmp/consul-config/client-default-policy.hcl
+    mode: '0644'
+
+- name: "Copy server_policy to remote host"
+  template:
+    src: server_policy.hcl
+    dest: /tmp/consul-config/server_policy.hcl
+    mode: '0644'
+
+- name: "Copy server-default-policy to remote host"
+  template:
+    src: server-default-policy.hcl
+    dest: /tmp/consul-config/server-default-policy.hcl
+    mode: '0644'
+
+- name: "Copy anonymous-policy to remote host"
+  template:
+    src: anonymous-policy.hcl
+    dest: /tmp/consul-config/anonymous-policy.hcl
+    mode: '0644'
+
+- name: "Copy nomad-policy to remote host"
+  template:
+    src: nomad-policy.hcl
+    dest: /tmp/consul-config/nomad-policy.hcl
+    mode: '0644'
+
+- name: "Copy custom-gateway-policy to remote host"
+  template:
+    src: custom-gateway-policy.hcl
+    dest: /tmp/consul-config/custom-gateway-policy.hcl
+    mode: '0644'
+
+- name: "Create client-agent-policy"
+  command: consul acl policy create -name "client-agent-policy" -description "Agent policy for Consul clients" -rules @/tmp/consul-config/client-agent-policy.hcl
+  environment: "{{ consul_token_env }}"
+  register: client_agent_policy_result
+  failed_when: client_agent_policy_result.rc != 0 and "already exists" not in client_agent_policy_result.stderr
+
+- name: "Create client-default-policy"
+  command: consul acl policy create -name "client-default-policy" -description "Default policy for Consul clients" -rules @/tmp/consul-config/client-default-policy.hcl
+  environment: "{{ consul_token_env }}"
+  register: client_default_policy_result
+  failed_when: client_default_policy_result.rc != 0 and "already exists" not in client_default_policy_result.stderr
+
+- name: "Create server-agent-policy"
+  command: consul acl policy create -name "server-agent-policy" -description "Agent policy for Consul servers" -rules @/tmp/consul-config/server_policy.hcl
+  environment: "{{ consul_token_env }}"
+  register: server_agent_policy_result
+  failed_when: server_agent_policy_result.rc != 0 and "already exists" not in server_agent_policy_result.stderr
+
+- name: "Create server-default-policy"
+  command: consul acl policy create -name "server-default-policy" -description "Default policy for Consul servers" -rules @/tmp/consul-config/server-default-policy.hcl
+  environment: "{{ consul_token_env }}"
+  register: server_default_policy_result
+  failed_when: server_default_policy_result.rc != 0 and "already exists" not in server_default_policy_result.stderr
+
+- name: "Create anonymous-policy"
+  command: consul acl policy create -name "anonymous-policy" -description "Policy for anonymous access" -rules @/tmp/consul-config/anonymous-policy.hcl
+  environment: "{{ consul_token_env }}"
+  register: anonymous_policy_result
+  failed_when: anonymous_policy_result.rc != 0 and "already exists" not in anonymous_policy_result.stderr
+
+- name: "Create nomad-policy"
+  command: consul acl policy create -name "nomad-policy" -description "Policy for Nomad integration" -rules @/tmp/consul-config/nomad-policy.hcl
+  environment: "{{ consul_token_env }}"
+  register: nomad_policy_result
+  failed_when: nomad_policy_result.rc != 0 and "already exists" not in nomad_policy_result.stderr
+
+- name: "Create custom-gateway-policy"
+  command: consul acl policy create -name "custom-gateway-policy" -description "Policy for custom gateway access" -rules @/tmp/consul-config/custom-gateway-policy.hcl
+  environment: "{{ consul_token_env }}"
+  register: custom_gateway_policy_result
+  failed_when: custom_gateway_policy_result.rc != 0 and "already exists" not in custom_gateway_policy_result.stderr
+
+# Step 3: Generate Tokens
+- name: "Generate Token for client-agent-policy"
+  command: consul acl token create -description "Agent token for consul clients" -policy-name "client-agent-policy" -format json
+  environment: "{{ consul_token_env }}"
+  register: client_agent_token_result
+
+- name: "Generate Token for client-default-policy"
+  command: consul acl token create -description "Default token for consul clients" -policy-name "client-default-policy" -format json
+  environment: "{{ consul_token_env }}"
+  register: client_default_token_result
+
+- name: "Generate Token for server-agent-policy"
+  command: consul acl token create -description "Agent token for consul servers" -policy-name "server-agent-policy" -format json
+  environment: "{{ consul_token_env }}"
+  register: server_agent_token_result
+
+- name: "Generate Token for server-default-policy"
+  command: consul acl token create -description "Default token for consul servers" -policy-name "server-default-policy" -format json
+  environment: "{{ consul_token_env }}"
+  register: server_default_token_result
+
+- name: "Generate Token for nomad-policy"
+  command: consul acl token create -description "Nomad integration token" -policy-name "nomad-policy" -format json
+  environment: "{{ consul_token_env }}"
+  register: nomad_integration_token_result
+
+- name: "Extract Consul Tokens"
+  set_fact:
+    consul_client_agent_token: "{{ (client_agent_token_result.stdout | from_json).SecretID }}"
+    consul_client_default_token: "{{ (client_default_token_result.stdout | from_json).SecretID }}"
+    consul_server_agent_token: "{{ (server_agent_token_result.stdout | from_json).SecretID }}"
+    consul_server_default_token: "{{ (server_default_token_result.stdout | from_json).SecretID }}"
+    consul_nomad_token: "{{ (nomad_integration_token_result.stdout | from_json).SecretID }}"
+
+- name: "Report generated Token lengths"
+  debug:
+    msg:
+      - "Client Agent Token length: {{ consul_client_agent_token | default('') | length }} characters"
+      - "Client Default Token length: {{ consul_client_default_token | default('') | length }} characters"
+      - "Server Agent Token length: {{ consul_server_agent_token | default('') | length }} characters"
+      - "Server Default Token length: {{ consul_server_default_token | default('') | length }} characters"
+      - "Nomad Token length: {{ consul_nomad_token | default('') | length }} characters"
+
+- name: "Output generated Tokens (debug)"
+  debug:
+    msg:
+      - "Client Agent Token (debug): {{ consul_client_agent_token }}"
+      - "Client Default Token (debug): {{ consul_client_default_token }}"
+      - "Server Agent Token (debug): {{ consul_server_agent_token }}"
+      - "Server Default Token (debug): {{ consul_server_default_token }}"
+      - "Nomad Token (debug): {{ consul_nomad_token }}"
+  when: debug_mode | default(false)
+
+# Note: Agent Token configuration is handled by token_sync role
+
+# Step 4: Associate Anonymous Token  
+- name: "Update Anonymous Token association to anonymous-policy"
+  command: consul acl token update -id "00000000-0000-0000-0000-000000000002" -description "Anonymous token with limited permissions" -policy-name "anonymous-policy"
+  environment: "{{ consul_token_env }}"
+  register: anonymous_token_result
+
+# Step 5: Create JWT Auth Method and Binding Rules
+- name: "Create Nomad JWT Auth Method"
+  shell: |
+    consul acl auth-method create \
+      -type jwt \
+      -name nomad-workloads \
+      -max-token-ttl=720h \
+      -token-locality=local \
+      -config '{
+        "JWKSURL": "http://{{ ansible_default_ipv4.address }}:4646/.well-known/jwks.json",
+        "JWTSupportedAlgs": ["RS256"],
+        "BoundAudiences": ["consul.io"],
+        "ClaimMappings": {
+          "nomad_namespace": "nomad_namespace",
+          "nomad_job_id": "nomad_job_id",
+          "nomad_task": "nomad_task",
+          "nomad_service": "nomad_service"
+        }
+      }'
+  environment: "{{ consul_token_env }}"
+  register: jwt_auth_method_result
+  failed_when: jwt_auth_method_result.rc != 0 and "already exists" not in jwt_auth_method_result.stderr
+
+- name: "Create Service registration Binding Rule"
+  command: >
+    consul acl binding-rule create
+    -method 'nomad-workloads'
+    -description 'Binding rule for services registered from Nomad'
+    -bind-type 'service'
+    -bind-name '${value.nomad_service}'
+    -selector '"nomad_service" in value'
+  environment: "{{ consul_token_env }}"
+  register: service_binding_rule_result
+  failed_when: service_binding_rule_result.rc != 0 and "already exists" not in service_binding_rule_result.stderr
+
+- name: "Create Nomad API Gateway Binding Rule"
+  command: >
+    consul acl binding-rule create
+    -method 'nomad-workloads'
+    -description 'Nomad API gateway'
+    -bind-type 'policy'
+    -bind-name 'custom-gateway-policy'
+    -selector '"nomad_service" not in value and value.nomad_namespace=="consul-gateway"'
+  environment: "{{ consul_token_env }}"
+  register: gateway_binding_rule_result
+  failed_when: gateway_binding_rule_result.rc != 0 and "already exists" not in gateway_binding_rule_result.stderr
+
+# Step 6: Clean up temporary files
+- name: "Clean up temporary configuration files"
+  file:
+    path: /tmp/consul-config
+    state: absent
+
+- name: "Set Consul configuration completion status"
+  set_fact:
+    consul_configs_applied: true
+
+- name: "Display Consul configuration results"
+  debug:
+    msg:
+      - "=== Consul configuration completed (CLI method) ==="
+      - "Proxy Defaults: {{ 'OK' if proxy_defaults_result.rc == 0 else 'FAILED' }}"
+      - "Mesh Config: {{ 'OK' if mesh_config_result.rc == 0 else 'FAILED' }}"
+      - "Client Agent Policy: {{ 'OK' if client_agent_policy_result.rc == 0 else 'FAILED' }}"
+      - "Client Default Policy: {{ 'OK' if client_default_policy_result.rc == 0 else 'FAILED' }}"
+      - "Server Agent Policy: {{ 'OK' if server_agent_policy_result.rc == 0 else 'FAILED' }}"
+      - "Server Default Policy: {{ 'OK' if server_default_policy_result.rc == 0 else 'FAILED' }}"
+      - "Anonymous Policy: {{ 'OK' if anonymous_policy_result.rc == 0 else 'FAILED' }}"
+      - "Nomad Policy: {{ 'OK' if nomad_policy_result.rc == 0 else 'FAILED' }}"
+      - "Custom Gateway Policy: {{ 'OK' if custom_gateway_policy_result.rc == 0 else 'FAILED' }}"
+      - "Client Agent Token: {{ 'OK' if client_agent_token_result.rc == 0 else 'FAILED' }}"
+      - "Client Default Token: {{ 'OK' if client_default_token_result.rc == 0 else 'FAILED' }}"
+      - "Server Agent Token: {{ 'OK' if server_agent_token_result.rc == 0 else 'FAILED' }}"
+      - "Server Default Token: {{ 'OK' if server_default_token_result.rc == 0 else 'FAILED' }}"
+      - "Nomad Token: {{ 'OK' if nomad_integration_token_result.rc == 0 else 'FAILED' }}"
+      - "Anonymous Token Updated: {{ 'OK' if anonymous_token_result.rc == 0 else 'FAILED' }}"
+      - "JWT Auth Method: {{ 'OK' if jwt_auth_method_result.rc == 0 else 'FAILED' }}"
+      - "Service Binding Rule: {{ 'OK' if service_binding_rule_result.rc == 0 else 'FAILED' }}"
+      - "Gateway Binding Rule: {{ 'OK' if gateway_binding_rule_result.rc == 0 else 'FAILED' }}"
+      - "Temporary files cleaned up"
+      - "=================================="

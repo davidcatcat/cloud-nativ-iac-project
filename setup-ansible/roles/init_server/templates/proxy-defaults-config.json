@@ -1,0 +1,9 @@
+{
+  "Kind": "proxy-defaults",
+  "Name": "global",
+  "Mode": "transparent",
+  "MutualTLSMode": "strict",
+  "Config": {
+    "protocol": "http"
+  }
+}

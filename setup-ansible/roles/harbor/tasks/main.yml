@@ -1,0 +1,212 @@
+# Harbor installation main tasks (optimized based on actual manual installation process)
+---
+- name: Ensure AWS credentials provided
+  assert:
+    that:
+      - aws_access_key_id is defined
+      - aws_access_key_id | length > 0
+      - aws_secret_access_key is defined
+      - aws_secret_access_key | length > 0
+    fail_msg: "Missing AWS credentials, please set aws_access_key_id and aws_secret_access_key"
+  delegate_to: localhost
+  run_once: true
+  become: no
+
+- name: Install dnf-plugins-core
+  dnf:
+    name: dnf-plugins-core
+    state: present
+
+- name: Add Docker CE repository
+  shell: dnf config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
+  args:
+    creates: /etc/yum.repos.d/docker-ce.repo
+
+- name: Install Docker CE and components
+  dnf:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+
+- name: Create Docker daemon configuration
+  template:
+    src: daemon.json.j2
+    dest: /etc/docker/daemon.json
+    backup: yes
+  notify: restart docker
+
+- name: Enable and start Docker service
+  systemd:
+    name: docker
+    enabled: yes
+    state: started
+
+# Based on your experience, network handling is a key step
+- name: Force Docker network cleanup (if enabled)
+  block:
+    - name: Stop Docker service temporarily
+      systemd:
+        name: docker
+        state: stopped
+
+    - name: Clean Docker networks
+      shell: |
+        docker system prune -f --networks || true
+        docker network prune -f || true
+      ignore_errors: yes
+
+    - name: Start Docker service
+      systemd:
+        name: docker
+        state: started
+        daemon_reload: yes
+
+    - name: Wait for Docker socket to be ready
+      wait_for:
+        path: /var/run/docker.sock
+        state: started
+        timeout: 30
+  when: harbor_force_network_cleanup | bool
+
+- name: Check existing Harbor stack definition
+  stat:
+    path: "{{ harbor_home }}/docker-compose.yml"
+  register: harbor_compose_definition
+  when: harbor_force_network_cleanup | bool
+
+- name: Restart Harbor containers after Docker restart
+  command: docker compose -f docker-compose.yml up -d
+  args:
+    chdir: "{{ harbor_home }}"
+  when:
+    - harbor_force_network_cleanup | bool
+    - harbor_compose_definition.stat.exists
+
+- name: Create Harbor installation directory
+  file:
+    path: "{{ harbor_install_dir }}"
+    state: directory
+    mode: '0755'
+
+- name: Check if Harbor is already downloaded
+  stat:
+    path: "{{ harbor_home }}"
+  register: harbor_dir
+
+- name: Download Harbor installer
+  get_url:
+    url: "{{ harbor_download_url }}"
+    dest: "{{ harbor_install_dir }}/harbor-offline-installer-v{{ harbor_version }}.tgz"
+    timeout: 300
+    mode: '0644'
+  when: not harbor_dir.stat.exists
+
+- name: Extract Harbor installer
+  unarchive:
+    src: "{{ harbor_install_dir }}/harbor-offline-installer-v{{ harbor_version }}.tgz"
+    dest: "{{ harbor_install_dir }}"
+    remote_src: yes
+    creates: "{{ harbor_home }}"
+
+- name: Create Harbor configuration
+  template:
+    src: harbor.yml.j2
+    dest: "{{ harbor_home }}/harbor.yml"
+    backup: yes
+
+- name: Check existing Harbor image bundle
+  stat:
+    path: "{{ harbor_home }}/harbor.v{{ harbor_version }}.tar.gz"
+  register: harbor_image_bundle
+
+- name: Check if Harbor prepare image already loaded
+  command: docker images -q goharbor/prepare:v{{ harbor_version }}
+  register: harbor_prepare_image_check
+  changed_when: false
+  failed_when: false
+
+- name: Load Harbor offline image bundle
+  command: docker load -i harbor.v{{ harbor_version }}.tar.gz
+  args:
+    chdir: "{{ harbor_home }}"
+  when:
+    - harbor_image_bundle.stat.exists
+    - harbor_prepare_image_check.stdout | length == 0
+
+# Run Harbor prepare script (only needs to run once)
+- name: Run Harbor prepare script
+  shell: ./prepare
+  args:
+    chdir: "{{ harbor_home }}"
+  register: harbor_prepare
+  changed_when: harbor_prepare.rc == 0
+
+# Run Harbor installation
+- name: Run Harbor install script
+  shell: ./install.sh
+  args:
+    chdir: "{{ harbor_home }}"
+  register: harbor_install_result
+
+
+- name: Wait for Harbor services to start
+  pause:
+    seconds: 30
+
+- name: Check Harbor services status
+  shell: docker ps --filter name=harbor | grep -c harbor
+  register: harbor_services_count
+  changed_when: false
+
+- name: Verify Harbor installation
+  uri:
+    url: "http://{{ harbor_hostname }}:{{ harbor_http_port }}"
+    method: GET
+    status_code: 200
+  register: harbor_health_check
+  retries: 5
+  delay: 10
+  ignore_errors: yes
+
+- name: Display Harbor installation info
+  debug:
+    msg:
+      - "=============================================="
+      - "Harbor installation completed!"
+      - "=============================================="
+      - "Access URL: http://{{ harbor_hostname }}:{{ harbor_http_port }}"
+      - "Admin account: admin"
+      - "Admin password: {{ harbor_admin_password }}"
+      - "Running services: {{ harbor_services_count.stdout | default('Unknown') }}"
+      - "Health check: {{ 'OK' if harbor_health_check.status == 200 else 'Failed' }}"
+      - "=============================================="
+      - "Docker login command:"
+      - "docker login {{ harbor_hostname }}:{{ harbor_http_port }}"
+
+- name: Ensure Harbor projects exist
+  include_tasks: projects.yml
+
+- name: Ensure Harbor robot account exists
+  include_tasks: robot_account.yml
+
+- name: Configure Harbor garbage collection
+  include_tasks: gc.yml
+  when: harbor_gc_enabled | bool
+
+- name: Configure Harbor log rotation
+  include_tasks: log_rotation.yml
+  when: harbor_log_rotation_enabled | bool
+
+- name: Collect Harbor credentials
+  include_tasks: collect_credentials.yml
+
+- name: Upload Harbor credentials to AWS Secrets Manager
+  include_role:
+    name: aws_secrets
+  vars:
+    secret_name: "{{ harbor_secret_name }}"
+    secret_description: "Harbor credentials for {{ target_env }} environment"

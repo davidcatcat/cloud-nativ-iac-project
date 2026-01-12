@@ -1,0 +1,32 @@
+# MinIO main task file
+---
+- name: Ensure AWS credentials provided
+  assert:
+    that:
+      - aws_access_key_id is defined
+      - aws_access_key_id | length > 0
+      - aws_secret_access_key is defined
+      - aws_secret_access_key | length > 0
+    fail_msg: "Missing AWS credentials, please set aws_access_key_id and aws_secret_access_key"
+  delegate_to: localhost
+  run_once: true
+  become: no
+
+- name: Include installation tasks
+  include_tasks: install.yml
+
+- name: Include configuration tasks
+  include_tasks: configure.yml
+
+- name: Include startup tasks
+  include_tasks: start.yml
+
+- name: Collect MinIO credentials
+  include_tasks: collect_credentials.yml
+
+- name: Upload MinIO credentials to AWS Secrets Manager
+  include_role:
+    name: aws_secrets
+  vars:
+    secret_name: "{{ minio_secret_name }}"
+    secret_description: "MinIO credentials for {{ target_env }} environment"

@@ -1,0 +1,29 @@
+# group_vars/dev.yml
+# DEV 環境專用配置
+
+
+# ========================================
+# DEV 環境 Nomad 節點分類配置
+# ========================================
+# 預設 node class（compute 用於一般計算任務）
+nomad_client_node_class: "compute"
+
+# 預設 meta 標籤
+nomad_client_meta:
+  workload_type: "general,compute"
+  environment: "dev"
+  zone: "compute"
+
+aws_region: "ap-southeast-1"
+
+harbor_admin_password: "1qaz@WSX3edc"
+harbor_db_password: "root123"
+harbor_data_volume: "/data"
+
+minio_root_user: "minioadmin"
+minio_root_password: "minioadmin1234"
+minio_data_dir: "/data/minio"
+
+docker_insecure_registries:
+  - "10.80.0.77"
+  - "harbor.service.consul"

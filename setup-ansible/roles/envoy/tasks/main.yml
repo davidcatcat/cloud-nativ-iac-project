@@ -1,0 +1,27 @@
+- name: Validate envoy version variable is correctly set
+  ansible.builtin.assert:
+    that:
+      - envoy_version is defined
+      - envoy_version is match("^[0-9]+\.[0-9]+\.[0-9]+$")
+    fail_msg: "The variable 'envoy_version' must be defined and be a valid semantic version (e.g., '1.31.8')."
+    quiet: yes
+
+- name: Validate system architecture is supported
+  ansible.builtin.assert:
+    that:
+      - ansible_architecture in envoy_architecture_map.keys()
+    fail_msg: "Unsupported architecture: {{ ansible_architecture }}. Supported: {{ envoy_architecture_map.keys() | list }}"
+    quiet: yes
+
+- name: Display information about the Envoy installation
+  ansible.builtin.debug:
+    msg: "Installing Envoy {{ envoy_version }} for {{ ansible_os_family }}/{{ ansible_architecture }}"
+    verbosity: 1
+
+- name: Include user and group setup tasks
+  ansible.builtin.include_tasks: setup_user.yml
+  tags: ['envoy_setup_user']
+
+- name: Include Envoy installation tasks
+  ansible.builtin.include_tasks: install_envoy.yml
+  tags: ['envoy_install']

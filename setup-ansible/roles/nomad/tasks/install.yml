@@ -1,0 +1,104 @@
+# roles/nomad/tasks/install.yml
+# Nomad binary installation and basic setup
+
+- name: Check if required packages are available
+  ansible.builtin.command: which {{ item }}
+  register: package_check
+  failed_when: false
+  changed_when: false
+  loop:
+    - unzip
+    - curl
+    - ca-certificates
+  tags: [nomad-packages-check]
+
+- name: Install required packages for Nomad (only if not present)
+  ansible.builtin.package:
+    name: "{{ nomad_packages }}"
+    state: present
+  when: package_check.results | selectattr('rc', 'equalto', 1) | list | length > 0
+  ignore_errors: true
+  tags: [nomad-packages]
+
+- name: Create nomad system group
+  ansible.builtin.group:
+    name: "{{ nomad_group }}"
+    system: yes
+    state: present
+  when: nomad_user != "root"
+  tags: [nomad-user]
+
+- name: Create nomad system user
+  ansible.builtin.user:
+    name: "{{ nomad_user }}"
+    group: "{{ nomad_group }}"
+    system: yes
+    shell: /bin/false
+    home: "{{ nomad_data_dir }}"
+    create_home: no
+    state: present
+  when: nomad_user != "root"
+  tags: [nomad-user]
+
+- name: Create Nomad directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ nomad_user }}"
+    group: "{{ nomad_group }}"
+    mode: '0755'
+  loop:
+    - "{{ nomad_config_dir }}"
+    - "{{ nomad_data_dir }}"
+    - "{{ nomad_data_dir }}/plugins"
+  tags: [nomad-directories]
+
+- name: Check if Nomad binary already exists and get version
+  ansible.builtin.command:
+    cmd: "{{ nomad_install_dir }}/nomad version"
+  register: nomad_current_version
+  failed_when: false
+  changed_when: false
+  tags: [nomad-version-check]
+
+- name: Download and install Nomad binary
+  block:
+    - name: Download Nomad {{ nomad_version }} archive
+      ansible.builtin.get_url:
+        url: "https://releases.hashicorp.com/nomad/{{ nomad_version }}/nomad_{{ nomad_version }}_linux_amd64.zip"
+        dest: "/tmp/nomad_{{ nomad_version }}_linux_amd64.zip"
+        mode: '0644'
+      tags: [nomad-download]
+
+    - name: Extract Nomad binary
+      ansible.builtin.unarchive:
+        src: "/tmp/nomad_{{ nomad_version }}_linux_amd64.zip"
+        dest: "{{ nomad_install_dir }}"
+        remote_src: yes
+        owner: root
+        group: root
+        mode: '0755'
+      tags: [nomad-extract]
+
+    - name: Remove Nomad archive file
+      ansible.builtin.file:
+        path: "/tmp/nomad_{{ nomad_version }}_linux_amd64.zip"
+        state: absent
+      tags: [nomad-cleanup]
+
+  when: >
+    nomad_current_version.rc != 0 or
+    nomad_version not in nomad_current_version.stdout
+  tags: [nomad-install]
+
+- name: Verify Nomad binary installation
+  ansible.builtin.command:
+    cmd: "{{ nomad_install_dir }}/nomad version"
+  register: nomad_verify_version
+  changed_when: false
+  tags: [nomad-verify]
+
+- name: Display installed Nomad version
+  ansible.builtin.debug:
+    msg: "Installed Nomad version: {{ nomad_verify_version.stdout_lines[0] }}"
+  tags: [nomad-verify]

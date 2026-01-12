@@ -1,0 +1,40 @@
+# Nomad Client Validation Tasks
+# Validates that the client setup is working correctly
+---
+- name: Validate Docker is running
+  ansible.builtin.systemd:
+    name: docker
+    state: started
+  check_mode: yes
+  register: docker_status
+  failed_when: false
+  tags: [validation]
+
+- name: Validate CNI plugins are installed
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  register: cni_plugins_check
+  loop:
+    - /opt/cni/bin/bridge
+    - /opt/cni/bin/portmap
+    - /opt/cni/bin/firewall
+    - /opt/cni/config/nomad.conflist
+  tags: [validation]
+
+- name: Validate Nomad configuration syntax
+  ansible.builtin.command: >
+    nomad config validate {{ nomad_config_dir }}/nomad.hcl
+  register: nomad_config_validation
+  failed_when: nomad_config_validation.rc != 0
+  changed_when: false
+  tags: [validation]
+
+- name: Display validation results
+  ansible.builtin.debug:
+    msg:
+      - "=== Nomad Client Validation Results ==="
+      - "Docker Status: {{ 'OK' if docker_status.status.ActiveState == 'active' else 'ERROR' }}"
+      - "CNI Plugins: {{ 'OK' if cni_plugins_check.results | selectattr('stat.exists') | list | length == 4 else 'MISSING' }}"
+      - "Config Validation: {{ 'OK' if nomad_config_validation.rc == 0 else 'ERROR' }}"
+      - "======================================="
+  tags: [validation]

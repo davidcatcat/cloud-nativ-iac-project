@@ -1,0 +1,8 @@
+# group_vars/sit.yml
+# SIT 環境專用配置
+
+
+nomad_client_meta:
+  workload_type: "general,compute"
+  environment: "dev"
+  zone: "compute"

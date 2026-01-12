@@ -1,0 +1,47 @@
+# MinIO Startup Tasks (Binary Version)
+---
+- name: Start MinIO service
+  systemd:
+    name: "{{ minio_service_name }}"
+    state: "{{ minio_service_state }}"
+    enabled: "{{ minio_service_enabled }}"
+    daemon_reload: yes
+
+- name: Wait for MinIO API service to start
+  wait_for:
+    host: "{{ ansible_host }}"
+    port: "{{ minio_api_port }}"
+    delay: 5
+    timeout: 60
+    msg: "MinIO API service failed to start in time"
+
+- name: Wait for MinIO console to start
+  wait_for:
+    host: "{{ ansible_host }}"
+    port: "{{ minio_console_port }}"
+    delay: 5
+    timeout: 60
+    msg: "MinIO console failed to start in time"
+
+- name: Verify MinIO health status
+  uri:
+    url: "http://{{ ansible_host }}:{{ minio_api_port }}/minio/health/live"
+    method: GET
+    status_code: 200
+  retries: 5
+  delay: 10
+  register: health_check_result
+
+- name: Check MinIO service status
+  systemd:
+    name: "{{ minio_service_name }}"
+  register: minio_service_status
+
+- name: Display MinIO service information
+  debug:
+    msg:
+      - "MinIO API URL: http://{{ ansible_host }}:{{ minio_api_port }}"
+      - "MinIO Console: http://{{ ansible_host }}:{{ minio_console_port }}"
+      - "Service Status: {{ minio_service_status.status.ActiveState }}"
+      - "Username: {{ minio_root_user }}"
+      - "Password: {{ minio_root_password }}"

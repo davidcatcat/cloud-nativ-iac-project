@@ -1,0 +1,17 @@
+# Token Sync Role default variables
+---
+# Note: These variables are also defined in group_vars/all.yml, group_vars will override these default values
+
+# AWS Secrets Manager configuration
+# aws_region defined in group_vars/all.yml
+aws_access_key_id: ""
+aws_secret_access_key: ""
+# Service configuration file paths
+nomad_config_path: "/etc/nomad.d/nomad.hcl"
+
+# Nomad marker annotation (used to locate token insertion position)
+nomad_consul_token_flag: "# Setup Consul Token Flag (Please do not remove this comment)"
+
+# Service restart control
+restart_services: true
+wait_for_services: true

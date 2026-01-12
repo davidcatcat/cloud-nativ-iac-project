@@ -1,0 +1,102 @@
+# ACL Bootstrap status check
+---
+- name: "Check Consul ACL Bootstrap status file"
+  stat:
+    path: "{{ consul_acl_check_file }}"
+  register: consul_acl_status
+
+- name: "Check Nomad ACL Bootstrap status file"
+  stat:
+    path: "{{ nomad_acl_check_file }}"
+  register: nomad_acl_status
+
+
+- name: "Wait for Consul cluster to be ready"
+  uri:
+    url: "http://{{ ansible_default_ipv4.address }}:8500/v1/status/leader"
+    method: GET
+    status_code: [200]
+  register: consul_leader_check
+  until: consul_leader_check is succeeded
+  retries: 30
+  delay: 10
+  ignore_errors: true
+  when: not consul_acl_status.stat.exists
+
+- name: "Check Consul cluster member count"
+  uri:
+    url: "http://{{ ansible_default_ipv4.address }}:8500/v1/status/peers"
+    method: GET
+    status_code: [200]
+  register: consul_peers_check
+  ignore_errors: true
+  when: not consul_acl_status.stat.exists and consul_leader_check is succeeded
+
+- name: "Wait for Nomad cluster to be ready"
+  uri:
+    url: "http://{{ ansible_default_ipv4.address }}:4646/v1/status/leader"
+    method: GET
+    status_code: [200]
+  register: nomad_leader_check
+  until: nomad_leader_check is succeeded
+  retries: 30
+  delay: 10
+  ignore_errors: true
+  when: not nomad_acl_status.stat.exists
+
+- name: "Set ACL Bootstrap completion status"
+  set_fact:
+    acl_bootstrap_completed: >-
+      {{ 
+        consul_acl_status.stat.exists and nomad_acl_status.stat.exists
+      }}
+
+- name: "Display ACL status check results"
+  debug:
+    msg:
+      - "Consul ACL status: {{ 'Already bootstrapped' if consul_acl_status.stat.exists else 'Not bootstrapped' }}"
+      - "Nomad ACL status: {{ 'Already bootstrapped' if nomad_acl_status.stat.exists else 'Not bootstrapped' }}"
+      - "Overall Bootstrap status: {{ 'Completed' if acl_bootstrap_completed else 'Required' }}"
+
+- name: "Read existing Consul Bootstrap Token"
+  ansible.builtin.slurp:
+    path: "{{ consul_acl_check_file }}"
+  register: consul_acl_token_file
+  when:
+    - consul_acl_status.stat.exists
+    - consul_bootstrap_token is not defined or consul_bootstrap_token == ''
+
+- name: "Extract Consul Bootstrap Token from status file"
+  ansible.builtin.set_fact:
+    consul_bootstrap_token: >-
+      {% set token_match = consul_acl_token_file.content | b64decode | regex_search('Bootstrap Token:\s*(\S+)', '\\1') %}
+      {{ token_match[0] if token_match else '' }}
+  when:
+    - consul_acl_status.stat.exists
+    - consul_bootstrap_token is not defined or consul_bootstrap_token == ''
+    - consul_acl_token_file is defined
+
+- name: "Read existing Nomad Bootstrap Token"
+  ansible.builtin.slurp:
+    path: "{{ nomad_acl_check_file }}"
+  register: nomad_acl_token_file
+  when:
+    - nomad_acl_status.stat.exists
+    - nomad_bootstrap_token is not defined or nomad_bootstrap_token == ''
+
+- name: "Extract Nomad Bootstrap Token from status file"
+  ansible.builtin.set_fact:
+    nomad_bootstrap_token: >-
+      {% set token_match = nomad_acl_token_file.content | b64decode | regex_search('Bootstrap Token:\s*(\S+)', '\\1') %}
+      {{ token_match[0] if token_match else '' }}
+  when:
+    - nomad_acl_status.stat.exists
+    - nomad_bootstrap_token is not defined or nomad_bootstrap_token == ''
+    - nomad_acl_token_file is defined
+
+- name: "Check Bootstrap Token availability"
+  ansible.builtin.debug:
+    msg:
+      - "Loaded Consul Bootstrap Token: {{ consul_bootstrap_token | default('') | length > 0 }}"
+      - "Loaded Nomad Bootstrap Token: {{ nomad_bootstrap_token | default('') | length > 0 }}"
+

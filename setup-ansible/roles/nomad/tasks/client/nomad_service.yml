@@ -1,0 +1,53 @@
+# Nomad Client Service Configuration
+# Handles Nomad client-specific configuration and service setup
+---
+- name: Set client-specific variables
+  ansible.builtin.set_fact:
+    nomad_server_addresses: "{{ groups['NOMAD_SERVER'] | map('extract', hostvars, 'ansible_host') | map('regex_replace', '^(.*)$', '\\1:' + (nomad_rpc_port | string)) | list }}"
+  tags: [nomad-config]
+
+- name: Generate Nomad client configuration
+  ansible.builtin.template:
+    src: nomad_client_config.hcl.j2
+    dest: "{{ nomad_config_dir }}/nomad.hcl"
+    owner: "{{ nomad_user }}"
+    group: "{{ nomad_group }}"
+    mode: '0640'
+    backup: yes
+  notify: restart nomad
+  tags: [nomad-config]
+
+- name: Generate Nomad systemd service file for client
+  ansible.builtin.template:
+    src: nomad_client.service.j2
+    dest: /etc/systemd/system/nomad.service
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - reload systemd
+    - restart nomad
+  tags: [nomad-service]
+
+- name: Create additional Nomad directories for client
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ nomad_user }}"
+    group: "{{ nomad_group }}"
+    mode: '0755'
+  loop:
+    - "{{ nomad_data_dir }}/client"
+    - "{{ nomad_data_dir }}/alloc"
+    - "{{ nomad_data_dir }}/alloc_mounts"
+    - "{{ nomad_data_dir }}/volumes/shared"
+  tags: [nomad-dirs]
+
+- name: Ensure Nomad data directory ownership is correct
+  ansible.builtin.file:
+    path: "{{ nomad_data_dir }}"
+    owner: "{{ nomad_user }}"
+    group: "{{ nomad_group }}"
+    mode: '0755'
+    recurse: yes
+  tags: [nomad-permissions]

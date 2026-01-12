@@ -1,0 +1,22 @@
+# Role metadata and dependencies for Consul
+---
+galaxy_info:
+  author: ARD Team
+  description: HashiCorp Consul service mesh and discovery
+  company: tc
+  license: MIT
+  min_ansible_version: "2.9"
+  
+  platforms:
+    - name: EL
+      versions:
+        - "8"
+        - "9"
+
+  galaxy_tags:
+    - consul
+    - hashicorp
+    - service-mesh
+    - service-discovery
+
+dependencies: []

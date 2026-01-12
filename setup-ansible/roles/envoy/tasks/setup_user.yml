@@ -1,0 +1,18 @@
+# roles/envoy/tasks/setup_user.yml
+# Create dedicated user and group for Envoy service
+
+- name: Create the '{{ envoy_group_name }}' system group for Envoy
+  ansible.builtin.group:
+    name: "{{ envoy_group_name }}"
+    system: yes
+    state: present
+
+- name: Create the '{{ envoy_user_name }}' system user for Envoy
+  ansible.builtin.user:
+    name: "{{ envoy_user_name }}"
+    group: "{{ envoy_group_name }}"
+    comment: "Envoy Proxy Service User"
+    shell: /bin/false
+    system: yes
+    create_home: no
+    state: present
